@@ -1,0 +1,411 @@
+//! Read-only, in-place indexing of one volume (PC drive, external drive or card).
+//!
+//! Indexing never moves, renames or deletes anything. For every photo file it
+//! stores the relative path, size, mtime, capture date (EXIF, never guessed),
+//! GPS coordinates (if present) and quick hash. Photos that disappeared from a
+//! *connected* volume during a complete rescan are flagged `missing`; photos
+//! on disconnected volumes are left untouched.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use walkdir::{DirEntry, WalkDir};
+
+use crate::dates::now_utc_iso;
+use crate::db::Store;
+use crate::exif;
+use crate::hashing;
+use crate::pathing;
+use crate::{CoreError, CoreResult};
+
+const SKIP_ANY: &[&str] = &["$recycle.bin", "system volume information"];
+const SKIP_ON_SYSTEM_VOLUME: &[&str] = &[
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "recovery",
+    "perflogs",
+    "msocache",
+    "config.msi",
+    "documents and settings",
+    "$winreagent",
+    "$windows.~bt",
+    "$windows.~ws",
+    "onedrivetemp",
+];
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ScanStats {
+    pub photos_seen: usize,
+    pub photos_inserted_or_updated: usize,
+    pub missing_marked: usize,
+    pub unknown_date: usize,
+    pub with_gps: usize,
+    pub by_year: BTreeMap<i32, usize>,
+    pub errors: Vec<String>,
+    pub skipped_locked_dirs: usize,
+}
+
+fn is_skipped_dir(entry: &DirEntry, is_system: bool) -> bool {
+    if entry.depth() == 0 || !entry.file_type().is_dir() {
+        return false;
+    }
+    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+    if SKIP_ANY.contains(&name.as_str()) {
+        return true;
+    }
+    if is_system && entry.depth() == 1 && SKIP_ON_SYSTEM_VOLUME.contains(&name.as_str()) {
+        return true;
+    }
+    false
+}
+
+fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+/// Scan `root` for photos and upsert them into the index under `volume_id`.
+///
+/// `progress(photos_seen, current_path)` is called periodically. The scan runs
+/// inside one transaction: either the whole scan is committed or nothing is.
+pub fn scan_volume(
+    store: &mut Store,
+    volume_id: &str,
+    root: &Path,
+    progress: &mut dyn FnMut(usize, &Path),
+) -> CoreResult<ScanStats> {
+    scan_volume_in_roots(store, volume_id, root, &[], progress)
+}
+
+/// Scan one volume, optionally limited to `rel_roots` (folder paths relative to
+/// the volume root, e.g. `["Afbeeldingen", "Foto's"]`). An empty slice scans the
+/// whole volume. Photos outside the scanned folders are never marked missing.
+pub fn scan_volume_in_roots(
+    store: &mut Store,
+    volume_id: &str,
+    root: &Path,
+    rel_roots: &[String],
+    progress: &mut dyn FnMut(usize, &Path),
+) -> CoreResult<ScanStats> {
+    if !root.is_dir() {
+        return Err(CoreError::NotFound(format!(
+            "volume root is not reachable: {}",
+            root.display()
+        )));
+    }
+    let scan_started = now_utc_iso();
+    let is_system = root
+        .join("Windows")
+        .join("System32")
+        .join("kernel32.dll")
+        .exists();
+
+    // Which folders to walk: whole volume, or only the worker-selected ones.
+    let starts: Vec<PathBuf> = if rel_roots.is_empty() {
+        vec![root.to_path_buf()]
+    } else {
+        rel_roots
+            .iter()
+            .filter_map(|r| pathing::safe_join_rel(root, r))
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    if starts.is_empty() {
+        return Err(CoreError::NotFound(
+            "none of the selected folders exist (yet) on this drive".to_string(),
+        ));
+    }
+
+    let mut stats = ScanStats::default();
+    store.conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result: CoreResult<()> = (|| {
+        for start in &starts {
+            let skip_top_system = is_system && start == root;
+            let walker = WalkDir::new(start)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| !is_skipped_dir(e, skip_top_system));
+            for entry in walker {
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(err) => {
+                        if stats.errors.len() < 25 {
+                            stats.errors.push(err.to_string());
+                        }
+                        stats.skipped_locked_dirs += 1;
+                        continue;
+                    }
+                };
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                let ext = exif::ext_lower(path);
+                if !exif::is_media_path(path) {
+                    continue;
+                }
+                let rel = match path.strip_prefix(root) {
+                    Ok(r) => pathing::normalize_rel(&r.to_string_lossy()),
+                    Err(_) => continue,
+                };
+                let meta = match entry.metadata() {
+                    Ok(m) => m,
+                    Err(err) => {
+                        if stats.errors.len() < 25 {
+                            stats.errors.push(format!("{}: {err}", path.display()));
+                        }
+                        continue;
+                    }
+                };
+                let size_bytes = meta.len();
+                let filename = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let md = exif::read_media_metadata(path);
+                let date_source = if md.taken_local.is_some() {
+                    "exif"
+                } else {
+                    "none"
+                };
+                let partial = hashing::partial_hash_file(path).ok();
+                let gps = md.gps.map(|g| (g.lat, g.lon));
+                store.upsert_indexed_photo(
+                    volume_id,
+                    &rel,
+                    &filename,
+                    &ext,
+                    size_bytes,
+                    mtime_ns(&meta),
+                    md.taken_local.as_deref(),
+                    date_source,
+                    partial.as_deref(),
+                    gps,
+                    &scan_started,
+                )?;
+                stats.photos_seen += 1;
+                if md.taken_local.is_none() {
+                    stats.unknown_date += 1;
+                }
+                if gps.is_some() {
+                    stats.with_gps += 1;
+                }
+                if let Some(y) = crate::dates::year_month_parts(md.taken_local.as_deref()).0 {
+                    *stats.by_year.entry(y).or_insert(0) += 1;
+                }
+                if stats.photos_seen % 50 == 0 {
+                    progress(stats.photos_seen, path);
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            store.conn.execute_batch("COMMIT")?;
+            stats.photos_inserted_or_updated = stats.photos_seen;
+            if stats.errors.is_empty() && stats.skipped_locked_dirs == 0 {
+                stats.missing_marked =
+                    store.mark_missing_before_in_roots(volume_id, &scan_started, rel_roots)?;
+            } else {
+                // An incomplete scan (permission errors, unreadable folders) must
+                // never mark photos as missing: they are probably still there.
+                stats.missing_marked = 0;
+                crate::logging::warn(format!(
+                    "index of {volume_id} was incomplete ({} errors); photos are not marked as missing",
+                    stats.errors.len() + stats.skipped_locked_dirs
+                ));
+            }
+            progress(stats.photos_seen, root);
+            Ok(stats)
+        }
+        Err(e) => {
+            let _ = store.conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PhotoFilter;
+    use crate::testutil;
+
+    fn fixture_volume(root: &Path) {
+        testutil::write_exif_jpeg_full(
+            &root.join("DCIM/100CANON/IMG_0001.JPG"),
+            Some("2024:07:14 10:22:31"),
+            Some((48.8584, 2.2945)),
+        );
+        testutil::write_exif_jpeg_full(
+            &root.join("DCIM/100CANON/IMG_0002.JPG"),
+            Some("2024:07:14 10:23:00"),
+            None,
+        );
+        testutil::write_exif_jpeg_full(
+            &root.join("DCIM/100CANON/IMG_0003.JPG"),
+            Some("2025:01:02 09:00:00"),
+            None,
+        );
+        testutil::write_png(&root.join("losse plaatjes/geen datum.png"), [200, 10, 10]);
+        std::fs::write(root.join("losse plaatjes/notities.txt"), b"geen foto").unwrap();
+        std::fs::write(root.join("film.mp4"), b"video").unwrap();
+        testutil::write_jpeg(&root.join("$RECYCLE.BIN/oud.jpg"), [1, 2, 3]);
+        testutil::write_jpeg(&root.join("System Volume Information/oud.jpg"), [1, 2, 3]);
+    }
+
+    #[test]
+    fn scans_photos_with_dates_gps_and_skips_noise() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("card");
+        fixture_volume(&root);
+        let mut store = Store::open_in_memory().unwrap();
+
+        let mut calls = 0;
+        let stats = scan_volume(&mut store, "fake:card", &root, &mut |_, _| calls += 1).unwrap();
+        // 3 EXIF JPEGs + 1 PNG + 1 video (film.mp4; garbage → unknown date, still indexed)
+        assert_eq!(stats.photos_seen, 5, "errors: {:?}", stats.errors);
+        assert_eq!(stats.unknown_date, 2);
+        assert_eq!(stats.with_gps, 1);
+        assert_eq!(stats.by_year.get(&2024), Some(&2));
+        assert_eq!(stats.by_year.get(&2025), Some(&1));
+        assert!(calls >= 1);
+        assert!(stats.errors.is_empty());
+        assert_eq!(store.count_photos().unwrap(), 5);
+
+        let all = store.list_photos(&PhotoFilter::default()).unwrap();
+        let paris = all.iter().find(|p| p.filename == "IMG_0001.JPG").unwrap();
+        assert_eq!(paris.rel_path, "DCIM/100CANON/IMG_0001.JPG");
+        assert_eq!(paris.taken_local.as_deref(), Some("2024-07-14T10:22:31"));
+        assert_eq!(paris.date_source, "exif");
+        assert_eq!(paris.taken_year, Some(2024));
+        assert_eq!(paris.taken_month, Some(7));
+        let glat = paris.gps_lat.unwrap();
+        let glon = paris.gps_lon.unwrap();
+        assert!((glat - 48.8584).abs() < 1e-3);
+        assert!((glon - 2.2945).abs() < 1e-3);
+        assert!(paris.partial_hash.is_some());
+
+        let unknown = all.iter().find(|p| p.filename == "geen datum.png").unwrap();
+        assert!(unknown.taken_year.is_none());
+        assert_eq!(unknown.date_source, "none");
+        assert!(unknown.gps_lat.is_none());
+        assert_eq!(unknown.rel_path, "losse plaatjes/geen datum.png");
+
+        assert!(all.iter().all(|p| !p.filename.starts_with("oud")));
+        assert!(all.iter().all(|p| p.filename != "notities.txt"));
+        let video = all.iter().find(|p| p.filename == "film.mp4").unwrap();
+        assert!(
+            video.taken_year.is_none(),
+            "videos without readable metadata go to Onbekende datum"
+        );
+    }
+
+    #[test]
+    fn rescan_marks_deleted_photos_missing_but_keeps_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("card");
+        fixture_volume(&root);
+        let mut store = Store::open_in_memory().unwrap();
+        scan_volume(&mut store, "fake:card", &root, &mut |_, _| {}).unwrap();
+
+        std::fs::remove_file(root.join("DCIM/100CANON/IMG_0002.JPG")).unwrap();
+        // ensure the new scan timestamp is later than the first one
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let stats = scan_volume(&mut store, "fake:card", &root, &mut |_, _| {}).unwrap();
+        assert_eq!(stats.photos_seen, 4);
+        assert_eq!(stats.missing_marked, 1);
+        assert_eq!(store.count_photos().unwrap(), 4);
+        let all = store
+            .list_photos(&PhotoFilter {
+                limit: Some(100),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(all.len(), 5, "missing row is kept");
+        let gone = all.iter().find(|p| p.filename == "IMG_0002.JPG").unwrap();
+        assert!(gone.missing);
+
+        // Re-adding the file clears the missing flag and reuses the row.
+        testutil::write_exif_jpeg_full(
+            &root.join("DCIM/100CANON/IMG_0002.JPG"),
+            Some("2024:07:14 10:23:00"),
+            None,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let stats = scan_volume(&mut store, "fake:card", &root, &mut |_, _| {}).unwrap();
+        assert_eq!(stats.missing_marked, 0);
+        let again = store.list_photos(&PhotoFilter::default()).unwrap();
+        assert_eq!(again.len(), 5);
+        assert!(again.iter().all(|p| !p.missing));
+    }
+
+    #[test]
+    fn scans_only_selected_folders_and_marks_missing_only_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        fixture_volume(&root);
+        let mut store = Store::open_in_memory().unwrap();
+        // Only "DCIM" is selected; "losse plaatjes" is ignored.
+        let stats = scan_volume_in_roots(
+            &mut store,
+            "fake:A",
+            &root,
+            &["DCIM".to_string()],
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(stats.photos_seen, 3);
+        assert!(stats.errors.is_empty());
+        let all = store.list_photos(&PhotoFilter::default()).unwrap();
+        assert!(all.iter().all(|p| p.rel_path.starts_with("DCIM/")));
+        // Delete one photo inside DCIM and one file outside the selected root; rescan.
+        std::fs::remove_file(root.join("DCIM/100CANON/IMG_0002.JPG")).unwrap();
+        std::fs::remove_file(root.join("losse plaatjes/geen datum.png")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let stats2 = scan_volume_in_roots(
+            &mut store,
+            "fake:A",
+            &root,
+            &["DCIM".to_string()],
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(stats2.missing_marked, 1);
+        // Now a full scan (no roots): the deleted photo outside DCIM is detected too.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let stats3 = scan_volume(&mut store, "fake:A", &root, &mut |_, _| {}).unwrap();
+        assert_eq!(
+            stats3.missing_marked, 0,
+            "outside-root photo was never indexed, so nothing else to mark"
+        );
+        let unknown_folder = scan_volume_in_roots(
+            &mut store,
+            "fake:A",
+            &root,
+            &["bestaat niet".to_string()],
+            &mut |_, _| {},
+        );
+        assert!(unknown_folder.is_err());
+    }
+
+    #[test]
+    fn nonexistent_root_is_an_error() {
+        let mut store = Store::open_in_memory().unwrap();
+        let err = scan_volume(
+            &mut store,
+            "x",
+            Path::new("/no/such/dir/kiekbuddy"),
+            &mut |_, _| {},
+        );
+        assert!(err.is_err());
+    }
+}

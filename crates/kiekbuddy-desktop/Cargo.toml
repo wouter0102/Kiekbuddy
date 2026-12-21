@@ -1,0 +1,24 @@
+[package]
+name = "kiekbuddy-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Kiekbuddy desktop shell (Tauri 2)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+serde.workspace = true
+serde_json.workspace = true
+kiekbuddy-core = { path = "../kiekbuddy-core" }
+kiekbuddy-platform = { path = "../kiekbuddy-platform" }
+base64 = "0.22"
+dirs.workspace = true
+
+[features]
+# Tauri's default custom-protocol feature is enabled by `tauri build`.
+custom-protocol = ["tauri/custom-protocol"]

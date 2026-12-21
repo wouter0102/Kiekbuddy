@@ -1,0 +1,724 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { Backend, ConnectedVolume, FolderInfo, LibraryOverview, Question, Settings, UpdateInfo } from '../types';
+  import { formatGB, photoCount } from '../format';
+  import { toast, errorMessage } from '../state/toasts.svelte';
+  import { t, localeTag, setLocale } from '../i18n.svelte';
+
+  let {
+    backend,
+    settings,
+    overview,
+    onChanged,
+  }: {
+    backend: Backend;
+    settings: Settings | null;
+    overview: LibraryOverview | null;
+    onChanged: () => Promise<void> | void;
+  } = $props();
+
+  function cloneRoots(r: Record<string, string[]> | undefined): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(r ?? {})) out[k] = [...v];
+    return out;
+  }
+
+  function defaultForm(): Settings {
+    return {
+      worker_name: '', language: 'en', worker_email: '', slideshow_seconds: 5, slideshow_loop: true, viewer_filmstrip: false,
+      autostart: true, index_roots: [], inbox_name: "Nieuwe foto's",
+      index_volumes: [], index_roots_by_volume: {}, destination_volume_id: null, ingest_volume_id: null,
+    };
+  }
+
+  // ---- PIN gate -------------------------------------------------------------
+  let pinSet = $state<boolean | null>(null);
+  let unlocked = $state(false);
+  let pinInput = $state('');
+  let pinError = $state<string | null>(null);
+  let pinBusy = $state(false);
+
+  onMount(async () => {
+    backend.app_version().then((v) => (appVersion = v)).catch(() => {});
+    try {
+      pinSet = await backend.pin_is_set();
+      unlocked = !pinSet;
+    } catch (e) {
+      pinSet = false;
+      unlocked = true;
+      pinError = errorMessage(e);
+    }
+  });
+
+  function pressDigit(d: string) {
+    if (pinInput.length >= 8) return;
+    pinInput += d;
+    pinError = null;
+  }
+
+  async function submitPin() {
+    if (!pinInput || pinBusy) return;
+    pinBusy = true;
+    pinError = null;
+    try {
+      await backend.verify_pin(pinInput);
+      unlocked = true;
+      pinInput = '';
+    } catch (e) {
+      pinError = e && typeof e === 'object' && 'code' in e && (e as { code: string }).code === 'pin_locked'
+        ? errorMessage(e)
+        : t('settings.pinWrong');
+      pinInput = '';
+    } finally {
+      pinBusy = false;
+    }
+  }
+
+  // ---- Forms (general settings + simple "Locaties" setup) ----------------------
+  let form = $state<Settings>(defaultForm());
+  let formLoaded = $state(false);
+
+  // Locations state
+  let locVolumes = $state<string[]>([]);
+  let locRoots = $state<Record<string, string[]>>({});
+  let locFolders = $state<Record<string, FolderInfo[] | 'loading' | 'error'>>({});
+  let locDest = $state<string | null>(null);
+  let locIngest = $state<string | null>(null);
+  let locBusy = $state(false);
+  let locStatus = $state<string | null>(null);
+  let scanList = $state<{ id: string; name: string; state: string }[]>([]);
+
+  $effect(() => {
+    if (settings && !formLoaded) {
+      const s = settings;
+      form = {
+        ...defaultForm(),
+        ...s,
+        index_roots: [...(s.index_roots ?? [])],
+        index_volumes: [...(s.index_volumes ?? [])],
+        index_roots_by_volume: cloneRoots(s.index_roots_by_volume),
+        ingest_volume_id: s.ingest_volume_id ?? null,
+      };
+      locVolumes = [...form.index_volumes];
+      locRoots = cloneRoots(form.index_roots_by_volume);
+      locDest = form.destination_volume_id;
+      locIngest = form.ingest_volume_id;
+      formLoaded = true;
+    }
+  });
+
+  let allVolumes = $derived<ConnectedVolume[]>(overview?.volumes ?? []);
+  let dataDrives = $derived(allVolumes.filter((v) => !v.looks_like_card));
+  let ingestOptions = $derived(allVolumes.filter((v) => v.volume.id !== locDest));
+
+  function volName(cv: ConnectedVolume): string {
+    return cv.volume.worker_name ?? cv.volume.label ?? t('common.driveFallback');
+  }
+
+  function isIndexed(id: string): boolean {
+    return locVolumes.includes(id);
+  }
+
+  function folderList(id: string): FolderInfo[] {
+    const v = locFolders[id];
+    return Array.isArray(v) ? v : [];
+  }
+
+  /** Chosen folders for a drive; empty selection means the whole drive. */
+  function selectedFolders(volId: string, list: FolderInfo[]): string[] {
+    const chosen = locRoots[volId] ?? [];
+    if (chosen.length === 0) return list.map((f) => f.rel_path);
+    return chosen;
+  }
+
+  async function loadFolders(volId: string) {
+    const cur = locFolders[volId];
+    if (cur && cur !== 'error') return;
+    locFolders = { ...locFolders, [volId]: 'loading' };
+    try {
+      const list = await backend.photo_folders(volId);
+      locFolders = { ...locFolders, [volId]: list };
+    } catch {
+      locFolders = { ...locFolders, [volId]: 'error' };
+    }
+  }
+
+  // Load the folder chips of ticked, connected drives when the settings open.
+  $effect(() => {
+    if (unlocked && formLoaded) {
+      const vols = locVolumes;
+      const list = overview?.volumes ?? [];
+      for (const id of vols) {
+        const cv = list.find((v) => v.volume.id === id);
+        if (cv?.online) void loadFolders(id);
+      }
+    }
+  });
+
+  function toggleIndex(id: string, on: boolean) {
+    if (on) {
+      if (!locVolumes.includes(id)) locVolumes = [...locVolumes, id];
+      if (locRoots[id] === undefined) locRoots = { ...locRoots, [id]: [] };
+      void loadFolders(id);
+    } else {
+      locVolumes = locVolumes.filter((x) => x !== id);
+    }
+  }
+
+  function toggleFolder(volId: string, rel: string, list: FolderInfo[]) {
+    const all = list.map((f) => f.rel_path);
+    const cur = new Set(selectedFolders(volId, list));
+    if (cur.has(rel)) cur.delete(rel);
+    else cur.add(rel);
+    const next = all.filter((r) => cur.has(r));
+    locRoots = { ...locRoots, [volId]: next.length === all.length ? [] : next };
+  }
+
+  async function applyAutostart(enabled: boolean) {
+    try {
+      await backend.set_autostart(enabled);
+    } catch (e) {
+      toast(t('settings.autostartFailed', { error: errorMessage(e) }), 'warn', 6000);
+    }
+  }
+
+  /** Save the three location choices, then index the ticked connected drives. */
+  async function saveLocations() {
+    if (locBusy) return;
+    locBusy = true;
+    locStatus = null;
+    try {
+      const roots: Record<string, string[]> = {};
+      for (const id of locVolumes) {
+        const r = locRoots[id] ?? [];
+        if (r.length > 0) roots[id] = [...r];
+      }
+      const payload: Settings = {
+        ...form,
+        index_volumes: [...locVolumes],
+        index_roots_by_volume: roots,
+        destination_volume_id: locDest || null,
+        ingest_volume_id: locIngest || null,
+      };
+      const saved = await backend.save_settings(payload);
+      form = {
+        ...defaultForm(),
+        ...saved,
+        index_roots: [...(saved.index_roots ?? [])],
+        index_volumes: [...(saved.index_volumes ?? [])],
+        index_roots_by_volume: cloneRoots(saved.index_roots_by_volume),
+        ingest_volume_id: saved.ingest_volume_id ?? null,
+      };
+      await applyAutostart(saved.autostart);
+      await onChanged();
+
+      // Index the ticked drives that are connected right now, one after another.
+      const targets = (overview?.volumes ?? []).filter((v) => locVolumes.includes(v.volume.id) && v.online);
+      scanList = targets.map((v) => ({ id: v.volume.id, name: volName(v), state: t('settings.locStateWaiting') }));
+      let total = 0;
+      let scanned = 0;
+      let failed = 0;
+      for (let i = 0; i < scanList.length; i++) {
+        const st = scanList[i];
+        scanList[i] = { ...st, state: t('settings.locStateCounting') };
+        try {
+          const stats = await backend.scan_volume(st.id);
+          scanList[i] = { ...st, state: t('settings.locStateCounted', { count: photoCount(stats.photos_seen) }) };
+          total += stats.photos_seen;
+          scanned++;
+        } catch (e) {
+          scanList[i] = { ...st, state: t('settings.locStateFailed', { error: errorMessage(e) }) };
+          failed++;
+        }
+      }
+      await onChanged();
+      locStatus = (scanned === 1 ? t('settings.locDoneOne', { count: photoCount(total) }) : t('settings.locDoneMany', { count: photoCount(total), n: scanned })) + (failed ? t('settings.locFailedSuffix', { n: failed }) : '');
+      toast(locStatus, failed ? 'warn' : 'success', 6000);
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    } finally {
+      locBusy = false;
+    }
+  }
+
+  // ---- General settings form --------------------------------------------------
+  let saving = $state(false);
+
+  async function saveGeneral() {
+    saving = true;
+    try {
+      const saved = await backend.save_settings({
+        ...form,
+        index_volumes: [...locVolumes],
+        index_roots_by_volume: cloneRoots(locRoots),
+        destination_volume_id: locDest || null,
+        ingest_volume_id: locIngest || null,
+      });
+      form = { ...form, ...saved, index_roots_by_volume: cloneRoots(saved.index_roots_by_volume), index_volumes: [...saved.index_volumes], ingest_volume_id: saved.ingest_volume_id ?? null };
+      await applyAutostart(saved.autostart);
+      await onChanged();
+      toast(t('settings.saved'), 'success');
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    } finally {
+      saving = false;
+    }
+  }
+
+  // ---- Single drive rescan (maintenance) ------------------------------------------
+  let scanningId = $state<string | null>(null);
+  async function rescan(volumeId: string, name: string) {
+    scanningId = volumeId;
+    try {
+      const stats = await backend.scan_volume(volumeId);
+      await onChanged();
+      toast(t('settings.rescanDone', { name, count: photoCount(stats.photos_seen) }), 'success');
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    } finally {
+      scanningId = null;
+    }
+  }
+
+  // ---- Questions from users -------------------------------------------------------
+  let questions = $state<Question[]>([]);
+  let showResolved = $state(false);
+  let questionsLoading = $state(false);
+  let questionsError = $state<string | null>(null);
+
+  async function loadQuestions() {
+    questionsLoading = true;
+    questionsError = null;
+    try {
+      questions = await backend.questions(showResolved);
+    } catch (e) {
+      questionsError = errorMessage(e);
+    } finally {
+      questionsLoading = false;
+    }
+  }
+
+  $effect(() => {
+    if (unlocked) void loadQuestions();
+  });
+
+  async function resolveQuestion(id: number) {
+    try {
+      await backend.resolve_question(id, null);
+      await loadQuestions();
+      await onChanged();
+      toast(t('settings.questionHandledToast'), 'success', 2500);
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    }
+  }
+
+  function qTime(iso: string): string {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return `${d.toLocaleDateString(localeTag(), { day: 'numeric', month: 'short' })} ${d.toLocaleTimeString(localeTag(), { hour: '2-digit', minute: '2-digit' })}`;
+  }
+  function contextLabel(c: string | null): string {
+    if (!c) return '';
+    const map: Record<string, string> = { hulp: t('settings.contextHelp'), fotoviewer: t('settings.contextViewer'), kaart: t('settings.contextCard'), wizard: t('settings.contextCard') };
+    return map[c] ?? c;
+  }
+
+  // ---- App updates (Tauri updater; GitHub Releases) --------------------------------
+  let appVersion = $state('');
+  let updateInfo = $state<UpdateInfo | null>(null);
+  let updateChecked = $state(false);
+  let updateChecking = $state(false);
+  let updateInstalling = $state(false);
+  let updateError = $state<string | null>(null);
+
+  async function checkForUpdate() {
+    if (updateChecking || updateInstalling) return;
+    updateChecking = true;
+    updateError = null;
+    try {
+      updateInfo = await backend.check_update();
+      updateChecked = true;
+    } catch (e) {
+      updateError = t('settings.updateError', { error: errorMessage(e) });
+    } finally {
+      updateChecking = false;
+    }
+  }
+
+  async function installUpdate() {
+    if (updateInstalling) return;
+    updateInstalling = true;
+    updateError = null;
+    try {
+      await backend.install_update();
+      // On Windows the app exits while the installer runs; elsewhere it restarts after installing.
+      toast(t('settings.updateRestarting'), 'info', 8000);
+    } catch (e) {
+      updateError = t('settings.updateError', { error: errorMessage(e) });
+    } finally {
+      updateInstalling = false;
+    }
+  }
+
+  // ---- Local log file (troubleshooting) -------------------------------------------
+  let logOpen = $state(false);
+  let logText = $state('');
+  let logPath = $state<string | null>(null);
+  let logError = $state<string | null>(null);
+
+  async function loadLog() {
+    if (logOpen) {
+      logOpen = false;
+      return;
+    }
+    logError = null;
+    try {
+      logPath = await backend.log_path();
+      logText = await backend.log_tail(200);
+      logOpen = true;
+    } catch (e) {
+      logError = errorMessage(e);
+    }
+  }
+
+  // ---- PIN change --------------------------------------------------------------
+  let curPin = $state('');
+  let newPin = $state('');
+  let newPin2 = $state('');
+  let pinSaveBusy = $state(false);
+  let pinSaveError = $state<string | null>(null);
+
+  async function savePin() {
+    pinSaveError = null;
+    if (!/^\d{4,8}$/.test(newPin)) {
+      pinSaveError = t('settings.pinTooShort');
+      return;
+    }
+    if (newPin !== newPin2) {
+      pinSaveError = t('settings.pinMismatch');
+      return;
+    }
+    pinSaveBusy = true;
+    try {
+      await backend.set_pin(pinSet ? curPin : null, newPin);
+      pinSet = true;
+      curPin = '';
+      newPin = '';
+      newPin2 = '';
+      toast(t('settings.pinSaved'), 'success');
+    } catch (e) {
+      const code = e && typeof e === 'object' && 'code' in e ? (e as { code: string }).code : '';
+      pinSaveError = code === 'wrong_pin' ? t('settings.pinWrongCurrent') : errorMessage(e);
+    } finally {
+      pinSaveBusy = false;
+    }
+  }
+</script>
+
+<div class="page-head">
+  <h1>{t('settings.title')}</h1>
+</div>
+
+{#if pinSet === null}
+  <div class="empty"><span class="spinner"></span></div>
+{:else if !unlocked}
+  <div class="card pin-card" style="max-width: 460px; margin: 0 auto">
+    <h2>{t('settings.pinGateTitle')}</h2>
+    <p class="muted small">{t('settings.pinGateSub')}</p>
+    <div class="pin-dots" aria-label={t('settings.pinDotsAria', { n: pinInput.length })}>
+      {#each Array(8) as _, i}
+        <div class="pin-dot">{i < pinInput.length ? '●' : ''}</div>
+      {/each}
+    </div>
+    {#if pinError}<p class="callout err" role="alert" style="margin: 12px 0 0">{pinError}</p>{/if}
+    <div class="pin-pad" style="margin-top: 16px">
+      {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as d}
+        <button class="btn btn-secondary" onclick={() => pressDigit(d)}>{d}</button>
+      {/each}
+      <button class="btn btn-ghost" onclick={() => { pinInput = ''; pinError = null; }} aria-label={t('settings.pinClear')}>C</button>
+      <button class="btn btn-secondary" onclick={() => pressDigit('0')}>0</button>
+      <button class="btn btn-secondary" onclick={() => (pinInput = pinInput.slice(0, -1))} aria-label={t('settings.pinBackspace')}>⌫</button>
+    </div>
+    <button class="btn btn-primary btn-lg" style="width: 100%; margin-top: 14px" disabled={!pinInput || pinBusy} onclick={submitPin}>
+      {#if pinBusy}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+      {t('settings.pinUnlock')}
+    </button>
+  </div>
+{:else}
+  <div class="stack">
+    {#if pinSet === false}
+      <div class="callout info">{t('settings.noPinBanner')}</div>
+    {/if}
+
+    <!-- ======================= LOCATIES (simple setup) ======================= -->
+    <section class="card loc-card" aria-label={t('settings.locAria')}>
+      <h2>{t('settings.locTitle')}</h2>
+      <p class="small muted" style="margin-top: 0">{t('settings.locSub')}</p>
+
+      <h3 class="loc-title">{t('settings.locStep1')}</h3>
+      {#if dataDrives.length === 0}
+        <p class="small muted">{t('settings.locNoDrivesPrefix')} <strong>{t('settings.locNoDrivesLink')}</strong> {t('settings.locNoDrivesSuffix')}</p>
+      {/if}
+      {#each dataDrives as cv (cv.volume.id)}
+        <div class="loc-row">
+          <label class="row loc-check">
+            <input type="checkbox" checked={isIndexed(cv.volume.id)} onchange={(e) => toggleIndex(cv.volume.id, e.currentTarget.checked)} />
+            <span>
+              <strong>{volName(cv)}</strong>
+              <span class="small muted"> · {cv.volume.label}{#if cv.volume.last_letter} · {cv.volume.last_letter}:{/if} · {cv.online ? t('settings.locFree', { size: formatGB(cv.volume.free_bytes) }) : t('common.notConnectedLower')}</span>
+            </span>
+          </label>
+          {#if isIndexed(cv.volume.id)}
+            {#if !cv.online}
+              <p class="small muted loc-hint">{t('settings.locOfflineHint')}</p>
+            {:else if locFolders[cv.volume.id] === 'loading'}
+              <p class="small muted loc-hint"><span class="spinner"></span> {t('settings.locFoldersLoading')}</p>
+            {:else if locFolders[cv.volume.id] === 'error'}
+              <p class="small muted loc-hint">{t('settings.locFoldersError')}</p>
+            {:else if folderList(cv.volume.id).length > 0}
+              {@const list = folderList(cv.volume.id)}
+              <div class="loc-hint">
+                <span class="small muted">{t('settings.locFoldersLabel')}</span>
+                <div class="row wrap gap-sm" style="margin-top: 4px">
+                  {#each list as f (f.rel_path)}
+                    <button
+                      type="button"
+                      class="chip folder-chip"
+                      class:active={selectedFolders(cv.volume.id, list).includes(f.rel_path)}
+                      aria-pressed={selectedFolders(cv.volume.id, list).includes(f.rel_path)}
+                      onclick={() => toggleFolder(cv.volume.id, f.rel_path, list)}
+                    >
+                      {f.rel_path} <span class="count">{f.photo_count}</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          {/if}
+        </div>
+      {/each}
+
+      <h3 class="loc-title">{t('settings.locStep2')}</h3>
+      <div class="grid2">
+        <label class="field">
+          <span>{t('settings.locDestLabel')}</span>
+          <select class="select" bind:value={locDest}>
+            <option value={null}>{t('settings.locChooseDrive')}</option>
+            {#each dataDrives as cv (cv.volume.id)}
+              <option value={cv.volume.id}>{volName(cv)} ({cv.volume.last_letter ?? '?'}:){cv.online ? ` · ${t('settings.locFree', { size: formatGB(cv.volume.free_bytes) })}` : ` · ${t('common.notConnectedLower')}`}</option>
+            {/each}
+          </select>
+          <span class="small muted">{t('settings.locDestNotePrefix')} <code>Foto's\jaar\maand</code> {t('settings.locDestNoteSuffix')}</span>
+        </label>
+        <label class="field">
+          <span>{t('settings.locStep3')}</span>
+          <select class="select" bind:value={locIngest}>
+            <option value={null}>{t('settings.locAuto')}</option>
+            {#each ingestOptions as cv (cv.volume.id)}
+              <option value={cv.volume.id}>
+                {volName(cv)} ({cv.volume.last_letter ?? '?'}:){cv.looks_like_card ? ` · ${t('settings.locKindCard')}` : cv.volume.is_removable ? ` · ${t('settings.locKindRemovable')}` : ` · ${t('settings.locKindDrive')}`}
+              </option>
+            {/each}
+          </select>
+          <span class="small muted">{t('settings.locStep3Note')}</span>
+        </label>
+      </div>
+
+      <div class="row wrap" style="margin-top: 16px; align-items: center">
+        <button class="btn btn-primary btn-lg" disabled={locBusy} onclick={saveLocations}>
+          {#if locBusy}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+          {locBusy ? t('settings.locBusy') : t('settings.locSave')}
+        </button>
+        {#if locDest === null && locVolumes.length > 0}<span class="small muted">{t('settings.locChooseDestHint')}</span>{/if}
+      </div>
+      {#if scanList.length > 0}
+        <ul class="list-reset scan-list">
+          {#each scanList as s (s.id)}
+            <li class="row gap-sm"><strong>{s.name}</strong><span class="small muted">{s.state}</span></li>
+          {/each}
+        </ul>
+      {/if}
+      {#if locStatus}<p class="callout ok" style="margin-top: 10px">{locStatus}</p>{/if}
+    </section>
+
+    <!-- Questions from users -->
+    <section class="card">
+      <div class="row between wrap">
+        <h2 style="margin: 0">{t('settings.questionsTitle')}</h2>
+        <button class="btn btn-secondary btn-sm" onclick={loadQuestions} disabled={questionsLoading}>
+          {#if questionsLoading}<span class="spinner"></span>{/if}
+          {t('common.refresh')}
+        </button>
+      </div>
+      <p class="small muted" style="margin-top: 6px">{t('settings.questionsSub')}</p>
+      <label class="row small gap-sm" style="margin: 4px 0 10px">
+        <input type="checkbox" bind:checked={showResolved} onchange={loadQuestions} />
+        {t('settings.questionsShowResolved')}
+      </label>
+      {#if questionsError}<p class="callout err">{questionsError}</p>{/if}
+      {#if questions.length === 0 && !questionsLoading}
+        <p class="small muted" style="margin: 0">{t('settings.questionsNone')}</p>
+      {/if}
+      {#each questions as q (q.id)}
+        <div class="question-row" class:resolved={!!q.resolved_at}>
+          <div class="grow">
+            <div class="q-text">{q.text}</div>
+            <div class="small muted">{qTime(q.created_at)}{q.context ? ` · ${contextLabel(q.context)}` : ''}{#if q.resolved_at} · {t('settings.questionsHandled')}{/if}</div>
+          </div>
+          {#if !q.resolved_at}
+            <button class="btn btn-secondary btn-sm" onclick={() => resolveQuestion(q.id)}>{t('settings.questionsResolve')}</button>
+          {/if}
+        </div>
+      {/each}
+    </section>
+
+    <!-- General -->
+    <section class="card">
+      <h2>{t('settings.generalTitle')}</h2>
+      <div class="grid2">
+        <label class="field"><span>{t('settings.workerName')}</span>
+          <input class="input" bind:value={form.worker_name} placeholder={t('settings.workerNamePlaceholder')} />
+        </label>
+        <label class="field"><span>{t('settings.workerEmail')}</span>
+          <input class="input" type="email" bind:value={form.worker_email} placeholder={t('settings.workerEmailPlaceholder')} />
+        </label>
+        <label class="field"><span>{t('settings.language')}</span>
+          <select class="select" value={form.language} onchange={(e) => { const lang = (e.target as HTMLSelectElement).value; form.language = lang; setLocale(lang); }}>
+            <option value="en">{t('settings.languageEn')}</option>
+            <option value="nl">{t('settings.languageNl')}</option>
+          </select>
+          <span class="small muted">{t('settings.languageDesc')}</span>
+        </label>
+        <label class="field"><span>{t('settings.slideshowSeconds')}</span>
+          <input class="input" type="number" min="3" max="10" bind:value={form.slideshow_seconds} />
+        </label>
+        <label class="field"><span>{t('settings.inboxName')}</span>
+          <input class="input" bind:value={form.inbox_name} />
+        </label>
+      </div>
+      <div style="margin-top: 12px">
+        <label class="switch-row"><span>{t('settings.slideshowLoop')}<div class="desc">{t('settings.slideshowLoopDesc')}</div></span>
+          <input class="switch" type="checkbox" bind:checked={form.slideshow_loop} />
+        </label>
+        <label class="switch-row"><span>{t('settings.filmstrip')}<div class="desc">{t('settings.filmstripDesc')}</div></span>
+          <input class="switch" type="checkbox" bind:checked={form.viewer_filmstrip} />
+        </label>
+        <label class="switch-row"><span>{t('settings.autostart')}<div class="desc">{t('settings.autostartDesc')}</div></span>
+          <input class="switch" type="checkbox" bind:checked={form.autostart} />
+        </label>
+      </div>
+      <div class="row" style="margin-top: 14px">
+        <button class="btn btn-primary" disabled={saving} onclick={saveGeneral}>
+          {#if saving}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+          {t('settings.save')}
+        </button>
+      </div>
+    </section>
+
+    <!-- Rescan -->
+    <section class="card">
+      <h2>{t('settings.rescanTitle')}</h2>
+      <p class="small muted">{t('settings.rescanSub')}</p>
+      <div class="row wrap">
+        {#each allVolumes.filter((v) => v.online && !v.looks_like_card) as v (v.volume.id)}
+          <button class="btn btn-secondary" disabled={scanningId === v.volume.id} onclick={() => rescan(v.volume.id, volName(v))}>
+            {#if scanningId === v.volume.id}<span class="spinner"></span>{:else}🔎{/if}
+            {volName(v)}
+          </button>
+        {/each}
+      </div>
+    </section>
+
+    <!-- PIN -->
+    <section class="card">
+      <h2>{t('settings.pinTitle')}</h2>
+      <p class="small muted">{t('settings.pinSub')}</p>
+      <div class="grid2">
+        {#if pinSet}
+          <label class="field"><span>{t('settings.pinCurrent')}</span>
+            <input class="input" type="password" inputmode="numeric" maxlength="8" bind:value={curPin} autocomplete="off" />
+          </label>
+        {/if}
+        <label class="field"><span>{t('settings.pinNew')}</span>
+          <input class="input" type="password" inputmode="numeric" maxlength="8" bind:value={newPin} autocomplete="off" />
+        </label>
+        <label class="field"><span>{t('settings.pinNewAgain')}</span>
+          <input class="input" type="password" inputmode="numeric" maxlength="8" bind:value={newPin2} autocomplete="off" />
+        </label>
+      </div>
+      {#if pinSaveError}<p class="callout err" style="margin-top: 10px">{pinSaveError}</p>{/if}
+      <div class="row" style="margin-top: 12px">
+        <button class="btn btn-primary" disabled={pinSaveBusy || !newPin} onclick={savePin}>
+          {#if pinSaveBusy}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+          {t('settings.pinSave')}
+        </button>
+      </div>
+    </section>
+
+    <!-- App updates -->
+    <section class="card" aria-label={t('settings.updatesTitle')}>
+      <div class="row between wrap">
+        <h2 style="margin: 0">{t('settings.updatesTitle')}</h2>
+        {#if appVersion}<span class="small muted">{t('settings.versionLabel', { version: appVersion })}</span>{/if}
+      </div>
+      <p class="small muted" style="margin-top: 6px">{t('settings.updatesSub')}</p>
+      {#if updateError}<p class="callout err" role="alert">{updateError}</p>{/if}
+      {#if updateInfo}
+        <div class="callout info" style="margin-bottom: 10px">
+          <strong>{t('settings.updateAvailable', { version: updateInfo.version })}</strong>
+          {#if updateInfo.notes}<div class="small muted" style="margin-top: 4px">{updateInfo.notes}</div>{/if}
+          <div class="row wrap" style="margin-top: 8px; align-items: center">
+            <button class="btn btn-primary" disabled={updateInstalling} onclick={installUpdate}>
+              {#if updateInstalling}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+              {updateInstalling ? t('settings.updateInstalling') : t('settings.updateInstall')}
+            </button>
+            {#if updateInstalling}<span class="small muted">{t('settings.updateRestarting')}</span>{/if}
+          </div>
+        </div>
+      {:else if updateChecked}
+        <p class="callout ok" style="margin-bottom: 10px">{t('settings.updateUpToDate')}</p>
+      {/if}
+      <div class="row wrap">
+        <button class="btn btn-secondary" disabled={updateChecking || updateInstalling} onclick={checkForUpdate}>
+          {#if updateChecking}<span class="spinner"></span>{/if}
+          {updateChecking ? t('settings.updateChecking') : t('settings.checkUpdates')}
+        </button>
+      </div>
+    </section>
+
+    <!-- Log file for troubleshooting -->
+    <section class="card">
+      <h2>{t('settings.logTitle')}</h2>
+      <p class="small muted">{t('settings.logSub')}</p>
+      {#if logError}<p class="callout err">{logError}</p>{/if}
+      <div class="row wrap">
+        <button class="btn btn-secondary" onclick={loadLog}>{logOpen ? t('settings.logHide') : t('settings.logShow')}</button>
+        {#if logPath}<span class="small muted" style="overflow-wrap: anywhere">{logPath}</span>{/if}
+      </div>
+      {#if logOpen}<pre class="log-box" aria-label={t('settings.logAria')}>{logText || t('settings.logEmpty')}</pre>{/if}
+    </section>
+  </div>
+{/if}
+
+<style>
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
+  .pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .pin-card .pin-dots { justify-content: center; flex-wrap: wrap; }
+  .question-row { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-bottom: 1px dashed var(--border); }
+  .question-row:last-of-type { border-bottom: none; }
+  .question-row.resolved { opacity: 0.6; }
+  .q-text { font-weight: 600; font-size: 17px; overflow-wrap: anywhere; }
+  .log-box { background: #1b2224; color: #e8e6e0; border-radius: 12px; padding: 12px 14px; font: 13px/1.5 ui-monospace, 'Cascadia Mono', monospace; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 12px 0 0; }
+  .loc-card { border-color: var(--primary); }
+  .loc-title { font-size: 19px; margin: 14px 0 8px; }
+  .loc-title:first-of-type { margin-top: 6px; }
+  .loc-row { padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); margin-bottom: 8px; }
+  .loc-check { align-items: center; gap: 10px; cursor: pointer; font-size: 18px; }
+  .loc-check input { width: 22px; height: 22px; accent-color: var(--primary); }
+  .loc-hint { margin: 8px 0 0 32px; }
+  .folder-chip { min-height: 36px; font-size: 15px; padding: 4px 12px; }
+  .scan-list { margin: 12px 0 0; display: flex; flex-direction: column; gap: 4px; }
+  code { background: #ece8de; padding: 1px 6px; border-radius: 6px; font-size: 14px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+</style>

@@ -1,0 +1,1560 @@
+//! `AppService`: the single facade the desktop shell (Tauri commands) and dev
+//! fixtures talk to. It owns the database, the set of connected volume roots
+//! and orchestrates the indexer, planner, duplicate detector, copy engine and
+//! thumbnail cache.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
+
+use crate::auth;
+use crate::copy::{self, RunOutcome, UndoReport};
+use crate::dates::{now_utc_iso, year_month_parts};
+use crate::db::Store;
+use crate::duplicates::{self, BatchFile};
+use crate::exif;
+use crate::hashing;
+use crate::indexer::{self, ScanStats};
+use crate::inventory::{self, InventoryReport};
+use crate::model::*;
+use crate::pathing;
+use crate::planner::{self, DriveCapacity, PlanProposal, YearSize};
+use crate::platform::PlatformHandles;
+use crate::{CoreError, CoreResult};
+
+pub const THUMB_SIZE: u32 = 320;
+pub const PREVIEW_SIZE: u32 = 1600;
+const MAX_PIN_FAILURES: u32 = 5;
+const PIN_LOCK_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardScan {
+    pub volume_id: String,
+    pub volume_name: String,
+    pub photos: Vec<CardPhoto>,
+    pub videos_skipped: usize,
+    pub first_year: Option<i32>,
+    pub last_year: Option<i32>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanIssue {
+    pub rel_path: String,
+    pub filename: String,
+    /// `year_not_in_plan`, `drive_missing`, `no_plan`, `drive_full`, `invalid_year`.
+    pub code: String,
+    /// English fallback message (clients localize from `code` + `detail`).
+    pub message: String,
+    /// Extra value the message refers to: a drive name or a year.
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IngestPlan {
+    pub volume_id: String,
+    pub album: Option<Album>,
+    pub selected_count: usize,
+    /// Short summary of where the photos will land, e.g. "Drive A · Photo HDD 1".
+    pub target_summary: String,
+    /// Duplicates already in the library (one plain question per conflict).
+    pub conflicts: Vec<ConflictItem>,
+    /// Identical files within the selected batch (skipped automatically).
+    pub batch_duplicates: Vec<String>,
+    /// Items that cannot be placed (drive missing, year outside plan, ...).
+    pub issues: Vec<PlanIssue>,
+    pub can_start: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlannedItem {
+    pub rel_path: String,
+    pub dest_volume_id: String,
+    pub dest_rel_path: String,
+}
+
+/// A top-level folder on a drive that contains photos (for the simple location picker).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FolderInfo {
+    pub rel_path: String,
+    pub photo_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobView {
+    pub job: Job,
+    pub items: Vec<JobItem>,
+    pub album_name: Option<String>,
+    pub source_volume_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryOverview {
+    pub total_photos: i64,
+    pub album_count: usize,
+    pub volumes: Vec<ConnectedVolume>,
+    pub active_plan: Option<ActivePlan>,
+    pub drives: Vec<Drive>,
+    pub years: Vec<(i32, i64)>,
+    pub unknown_date_count: i64,
+    /// Questions from users that the administrator has not handled yet.
+    pub open_questions: i64,
+}
+
+pub struct AppService {
+    pub store: Store,
+    pub platform: PlatformHandles,
+    /// Connected volume roots by stable volume id.
+    pub roots: HashMap<String, PathBuf>,
+    /// Volumes that currently look like a camera card (DCIM present).
+    pub card_like: HashSet<String>,
+    pub cache_dir: PathBuf,
+    pin_failures: u32,
+    pin_locked_until_ms: Option<u64>,
+    /// Short-lived cache of the last card scan so plan/confirm/start do not
+    /// re-read a card with hundreds of photos every time.
+    card_scan_cache: std::sync::Mutex<Option<(String, std::time::Instant, CardScan)>>,
+    /// Counts cache writes so the LRU prune runs only now and then.
+    cache_writes: std::sync::atomic::AtomicU64,
+}
+
+impl AppService {
+    pub fn new(store: Store, platform: PlatformHandles, cache_dir: PathBuf) -> Self {
+        AppService {
+            store,
+            platform,
+            roots: HashMap::new(),
+            card_like: HashSet::new(),
+            cache_dir,
+            pin_failures: 0,
+            pin_locked_until_ms: None,
+            card_scan_cache: std::sync::Mutex::new(None),
+            cache_writes: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Thumbnail/preview cache cap (3 GB): disposable and rebuildable.
+    const CACHE_CAP_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+
+    fn note_cache_write(&self) {
+        use std::sync::atomic::Ordering;
+        let n = self.cache_writes.fetch_add(1, Ordering::Relaxed) + 1;
+        if n % 64 == 0 {
+            self.prune_caches();
+        }
+    }
+
+    /// Evict the least recently used cached images until the total is back to
+    /// ~85 % of the cap. Offline previews disappear last because LRU keeps what
+    /// was used recently.
+    fn prune_caches(&self) {
+        let mut files: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = Vec::new();
+        let mut total: u64 = 0;
+        for sub in ["thumbs", "card_thumbs"] {
+            let dir = self.cache_dir.join(sub);
+            let Ok(walk) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in walk.flatten() {
+                let Ok(inner) = std::fs::read_dir(entry.path()) else {
+                    continue;
+                };
+                for f in inner.flatten() {
+                    let Ok(meta) = f.metadata() else { continue };
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    total += meta.len();
+                    let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                    files.push((f.path(), meta.len(), modified));
+                }
+            }
+        }
+        if total <= Self::CACHE_CAP_BYTES {
+            return;
+        }
+        files.sort_by_key(|(_, _, modified)| *modified);
+        let target = Self::CACHE_CAP_BYTES / 100 * 85;
+        let mut removed = 0usize;
+        for (path, len, _) in files {
+            if total <= target {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+                removed += 1;
+            }
+        }
+        crate::logging::info(format!(
+            "thumbnail cache pruned: {removed} files removed, now {} MB",
+            total / 1_048_576
+        ));
+    }
+
+    fn invalidate_card_cache(&self) {
+        if let Ok(mut g) = self.card_scan_cache.lock() {
+            *g = None;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Volumes
+    // ------------------------------------------------------------------
+
+    /// Discover mounted volumes through the platform, merge them with the DB
+    /// (keeping worker names), mark disconnected volumes, update the roots map.
+    pub fn refresh_volumes(&mut self) -> CoreResult<Vec<ConnectedVolume>> {
+        let mounted = self.platform.volumes.list()?;
+        let now = now_utc_iso();
+        self.roots.clear();
+        self.card_like.clear();
+        let mut online_ids: HashSet<String> = HashSet::new();
+
+        // Existing worker names.
+        let existing: HashMap<String, Volume> = self
+            .store
+            .list_volumes()?
+            .into_iter()
+            .map(|v| (v.id.clone(), v))
+            .collect();
+
+        for m in &mounted {
+            let mut vol = m.to_volume(&now);
+            if vol.worker_name.is_none() {
+                vol.worker_name = existing.get(&m.id).and_then(|v| v.worker_name.clone());
+            }
+            self.store.upsert_volume(&vol)?;
+            self.roots.insert(m.id.clone(), m.root.clone());
+            if m.looks_like_card {
+                self.card_like.insert(m.id.clone());
+            }
+            online_ids.insert(m.id.clone());
+        }
+        // Simple setup: one volume can be marked as the usual "ingest" drive
+        // (assigned by stable volume id, not by letter). It is then treated as
+        // a card source even when it has no DCIM folder; any other connected
+        // drive can still be picked as the source per import.
+        if let Ok(settings) = self.store.get_settings() {
+            if let Some(ingest_id) = settings.ingest_volume_id.as_deref() {
+                if mounted.iter().any(|m| m.id == ingest_id) {
+                    self.card_like.insert(ingest_id.to_string());
+                }
+            }
+        }
+
+        // Volumes that were connected before but are not mounted now.
+        for (id, mut v) in existing {
+            if !online_ids.contains(&id) && v.connected {
+                v.connected = false;
+                self.store.upsert_volume(&v)?;
+            }
+        }
+        let result = self.connected_volumes()?;
+        crate::logging::info(format!(
+            "volumes refreshed: {} found ({} online), cards: {}",
+            result.len(),
+            result.iter().filter(|v| v.online).count(),
+            result
+                .iter()
+                .filter(|v| v.looks_like_card && v.online)
+                .map(|v| v.volume.display_name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        Ok(result)
+    }
+
+    /// DB volumes merged with current online state.
+    pub fn connected_volumes(&self) -> CoreResult<Vec<ConnectedVolume>> {
+        let mut out = Vec::new();
+        for v in self.store.list_volumes()? {
+            let online = self.roots.contains_key(&v.id);
+            let looks_like_card = self.card_like.contains(&v.id);
+            let mut v = v;
+            v.connected = online;
+            out.push(ConnectedVolume {
+                volume: v,
+                online,
+                looks_like_card,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn volume_roots(&self) -> HashMap<String, PathBuf> {
+        self.roots.clone()
+    }
+
+    /// Safely eject a card/volume via the platform, then mark it disconnected.
+    pub fn eject_volume(&mut self, volume_id: &str) -> CoreResult<()> {
+        self.platform.ejector.eject(volume_id)?;
+        self.invalidate_card_cache();
+        self.roots.remove(volume_id);
+        self.card_like.remove(volume_id);
+        if let Some(mut v) = self.store.get_volume(volume_id)? {
+            v.connected = false;
+            self.store.upsert_volume(&v)?;
+        }
+        crate::logging::info(format!("volume safely ejected: {volume_id}"));
+        self.store.add_event(
+            None,
+            "ejected",
+            &serde_json::json!({"volume_id": volume_id}).to_string(),
+        )?;
+        Ok(())
+    }
+
+    /// Scan one connected volume in place (read-only index).
+    pub fn scan_volume(&mut self, volume_id: &str) -> CoreResult<ScanStats> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        let settings = self.store.get_settings()?;
+        let roots = settings
+            .index_roots_by_volume
+            .get(volume_id)
+            .cloned()
+            .unwrap_or_default();
+        crate::logging::info(format!(
+            "index started for volume {volume_id} ({}), folders: {}",
+            root.display(),
+            if roots.is_empty() {
+                "whole drive".to_string()
+            } else {
+                roots.join(", ")
+            }
+        ));
+        let stats = indexer::scan_volume_in_roots(
+            &mut self.store,
+            volume_id,
+            &root,
+            &roots,
+            &mut |_, _| {},
+        )?;
+        crate::logging::info(format!(
+            "index finished for volume {volume_id}: {} photos, {} missing, {} without date, errors: {}",
+            stats.photos_seen,
+            stats.missing_marked,
+            stats.unknown_date,
+            stats.errors.len()
+        ));
+        for e in stats.errors.iter().take(5) {
+            crate::logging::warn(format!("index error ({volume_id}): {e}"));
+        }
+        self.store.add_event(
+            None,
+            "index_done",
+            &serde_json::json!({"volume_id": volume_id, "photos": stats.photos_seen, "missing": stats.missing_marked})
+                .to_string(),
+        )?;
+        Ok(stats)
+    }
+
+    /// List the top-level folders on a drive that contain photos (with counts),
+    /// so the worker can tick "these folders hold his images" without typing paths.
+    pub fn photo_folders(&self, volume_id: &str) -> CoreResult<Vec<FolderInfo>> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        let is_system = root
+            .join("Windows")
+            .join("System32")
+            .join("kernel32.dll")
+            .exists();
+        let skip_any = ["$recycle.bin", "system volume information"];
+        let skip_top_system = [
+            "windows",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "recovery",
+            "perflogs",
+            "msocache",
+            "config.msi",
+            "documents and settings",
+            "$winreagent",
+            "$windows.~bt",
+            "$windows.~ws",
+            "onedrivetemp",
+        ];
+        let mut out: Vec<FolderInfo> = Vec::new();
+        let Ok(rd) = fs::read_dir(&root) else {
+            return Ok(out);
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if skip_any.contains(&lower.as_str())
+                || (is_system && skip_top_system.contains(&lower.as_str()))
+            {
+                continue;
+            }
+            let mut count: u64 = 0;
+            for e in WalkDir::new(entry.path())
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| {
+                    if e.depth() == 0 || !e.file_type().is_dir() {
+                        return true;
+                    }
+                    let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    !skip_any.contains(&n.as_str())
+                })
+                .flatten()
+            {
+                if e.file_type().is_file() && exif::is_media_path(e.path()) {
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                out.push(FolderInfo {
+                    rel_path: name,
+                    photo_count: count,
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            b.photo_count
+                .cmp(&a.photo_count)
+                .then(a.rel_path.cmp(&b.rel_path))
+        });
+        Ok(out)
+    }
+
+    // ------------------------------------------------------------------
+    // Library
+    // ------------------------------------------------------------------
+
+    pub fn library(&self, filter: &PhotoFilter) -> CoreResult<Vec<LibraryItem>> {
+        let photos = self.store.list_photos(filter)?;
+        self.items_from_photos(photos)
+    }
+
+    /// Library items for an ordered list of photo ids (viewer context across
+    /// the whole filtered library, not just the page loaded in the grid).
+    pub fn library_by_ids(&self, ids: &[i64]) -> CoreResult<Vec<LibraryItem>> {
+        let mut photos = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(p) = self.store.get_photo(*id)? {
+                photos.push(p);
+            }
+        }
+        self.items_from_photos(photos)
+    }
+
+    fn items_from_photos(&self, photos: Vec<Photo>) -> CoreResult<Vec<LibraryItem>> {
+        let volumes: HashMap<String, Volume> = self
+            .store
+            .list_volumes()?
+            .into_iter()
+            .map(|v| (v.id.clone(), v))
+            .collect();
+        let albums: HashMap<i64, String> = self
+            .store
+            .list_albums()?
+            .into_iter()
+            .map(|a| (a.id, a.name))
+            .collect();
+        let mut out = Vec::with_capacity(photos.len());
+        for p in photos {
+            let vol = volumes.get(&p.volume_id);
+            let volume_name = vol
+                .map(|v| v.display_name())
+                .unwrap_or_else(|| "Unknown drive".to_string());
+            let online = self.roots.contains_key(&p.volume_id);
+            let album_names = p
+                .album_ids
+                .iter()
+                .filter_map(|id| albums.get(id).cloned())
+                .collect();
+            let preview_cached = self.preview_path(&p).is_file();
+            out.push(LibraryItem {
+                photo: p,
+                volume_name,
+                volume_online: online,
+                album_names,
+                preview_cached,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn photo(&self, photo_id: i64) -> CoreResult<Option<Photo>> {
+        self.store.get_photo(photo_id)
+    }
+
+    /// Ordered photo ids for a viewer context (same ordering as the library).
+    pub fn viewer_context(&self, filter: &PhotoFilter, limit: i64) -> CoreResult<Vec<i64>> {
+        let mut f = filter.clone();
+        f.limit = Some(limit);
+        let items = self.library(&f)?;
+        Ok(items.into_iter().map(|i| i.photo.id).collect())
+    }
+
+    pub fn overview(&self) -> CoreResult<LibraryOverview> {
+        let volumes = self.connected_volumes()?;
+        let albums = self.store.list_albums()?;
+        let active_plan = self.store.active_plan()?;
+        let drives = self.store.list_drives()?;
+        let years = self.store.photo_years()?;
+        let unknown_date_count = self.store.count_unknown_date_photos()?;
+        let open_questions = self.store.open_question_count()?;
+        Ok(LibraryOverview {
+            total_photos: self.store.count_photos()?,
+            album_count: albums.len(),
+            volumes,
+            active_plan,
+            drives,
+            years,
+            unknown_date_count,
+            open_questions,
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // Thumbnail / preview cache
+    // ------------------------------------------------------------------
+
+    pub fn thumb_key(volume_id: &str, rel_path: &str, size_bytes: u64, mtime_ns: i64) -> String {
+        let material = format!(
+            "{}|{}|{}|{}",
+            volume_id,
+            pathing::rel_path_key(rel_path),
+            size_bytes,
+            mtime_ns
+        );
+        let h = blake3::hash(material.as_bytes()).to_hex().to_string();
+        h[..40].to_string()
+    }
+
+    fn cache_file(&self, key: &str, size: u32) -> PathBuf {
+        self.cache_dir
+            .join("thumbs")
+            .join(&key[..2])
+            .join(format!("{key}_{size}.jpg"))
+    }
+
+    pub fn thumb_path(&self, photo: &Photo) -> PathBuf {
+        let key = Self::thumb_key(
+            &photo.volume_id,
+            &photo.rel_path,
+            photo.size_bytes,
+            photo.mtime_ns,
+        );
+        self.cache_file(&key, THUMB_SIZE)
+    }
+
+    pub fn preview_path(&self, photo: &Photo) -> PathBuf {
+        let key = Self::thumb_key(
+            &photo.volume_id,
+            &photo.rel_path,
+            photo.size_bytes,
+            photo.mtime_ns,
+        );
+        self.cache_file(&key, PREVIEW_SIZE)
+    }
+
+    fn original_path(&self, photo: &Photo) -> Option<PathBuf> {
+        self.roots
+            .get(&photo.volume_id)
+            .map(|root| pathing::join_rel(root, &photo.rel_path))
+    }
+
+    /// Make sure a cached JPEG exists for `photo` at `size` (320 or 1600),
+    /// generating it from the original when the drive is online.
+    pub fn ensure_cached_image(&self, photo: &Photo, size: u32) -> CoreResult<PathBuf> {
+        let key = Self::thumb_key(
+            &photo.volume_id,
+            &photo.rel_path,
+            photo.size_bytes,
+            photo.mtime_ns,
+        );
+        let target = self.cache_file(&key, size);
+        if target.is_file() {
+            return Ok(target);
+        }
+        let src = self
+            .original_path(photo)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))?;
+        let bytes = match self.platform.thumbnails.thumbnail_jpeg(&src, size) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = self.store.set_photo_thumb_state(photo.id, "failed");
+                return Err(e);
+            }
+        };
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = target.with_extension("jpg.part");
+        fs::write(&tmp, &bytes)?;
+        fs::rename(&tmp, &target)?;
+        let _ = self.store.set_photo_thumb_state(photo.id, "ready");
+        self.note_cache_write();
+        Ok(target)
+    }
+
+    /// Bytes + MIME type for a photo at a given tier:
+    /// * `thumb`    — 320 px cached JPEG
+    /// * `preview`  — 1600 px cached JPEG (works offline once cached)
+    /// * `original` — the full original file (requires the drive to be online)
+    ///
+    /// For `thumb`/`preview` an existing lower-tier cache is used as a fallback
+    /// before giving up with `DriveMissing`.
+    pub fn image_bytes(&self, photo_id: i64, tier: &str) -> CoreResult<(Vec<u8>, String)> {
+        let photo = self
+            .store
+            .get_photo(photo_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("foto {photo_id}")))?;
+        match tier {
+            "original" => {
+                let path = self
+                    .original_path(&photo)
+                    .filter(|p| p.is_file())
+                    .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))?;
+                let bytes = fs::read(&path)?;
+                let mime = match photo.ext.as_str() {
+                    "png" => "image/png",
+                    "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    "bmp" => "image/bmp",
+                    "tif" | "tiff" => "image/tiff",
+                    "heic" | "heif" => "image/heic",
+                    "avif" => "image/avif",
+                    "mp4" | "m4v" => "video/mp4",
+                    "mov" => "video/quicktime",
+                    "webm" => "video/webm",
+                    "avi" => "video/x-msvideo",
+                    "mkv" => "video/x-matroska",
+                    "wmv" => "video/x-ms-wmv",
+                    "mts" | "m2ts" => "video/mp2t",
+                    "3gp" | "3g2" => "video/3gpp",
+                    "mpg" | "mpeg" => "video/mpeg",
+                    "flv" => "video/x-flv",
+                    _ => "image/jpeg",
+                };
+                Ok((bytes, mime.to_string()))
+            }
+            "preview" => {
+                let cached = self.preview_path(&photo);
+                if cached.is_file() {
+                    return Ok((fs::read(cached)?, "image/jpeg".to_string()));
+                }
+                match self.ensure_cached_image(&photo, PREVIEW_SIZE) {
+                    Ok(p) => Ok((fs::read(p)?, "image/jpeg".to_string())),
+                    Err(e) => {
+                        // fall back to the small cached thumbnail (offline)
+                        let thumb = self.thumb_path(&photo);
+                        if thumb.is_file() {
+                            Ok((fs::read(thumb)?, "image/jpeg".to_string()))
+                        } else {
+                            Err(e)
+                        }
+                    }
+                }
+            }
+            _ => {
+                let cached = self.thumb_path(&photo);
+                if cached.is_file() {
+                    return Ok((fs::read(cached)?, "image/jpeg".to_string()));
+                }
+                match self.ensure_cached_image(&photo, THUMB_SIZE) {
+                    Ok(p) => Ok((fs::read(p)?, "image/jpeg".to_string())),
+                    Err(e) => {
+                        let prev = self.preview_path(&photo);
+                        if prev.is_file() {
+                            Ok((fs::read(prev)?, "image/jpeg".to_string()))
+                        } else {
+                            Err(e)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Downscaled JPEG preview of a card photo for the wizard's pick grid.
+    /// Generated on demand from the original (320 px on the long side) and
+    /// cached by card identity + path + size + mtime, so a card with hundreds
+    /// of photos never ships full-size originals to the UI.
+    pub fn card_thumbnail_bytes(
+        &self,
+        volume_id: &str,
+        rel_path: &str,
+        size: u32,
+    ) -> CoreResult<Vec<u8>> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        let rel = pathing::normalize_rel(rel_path);
+        let abs = pathing::safe_join_rel(root, &rel)
+            .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
+        let meta = fs::metadata(&abs)?;
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
+        let size = size.clamp(32, 1600);
+        let key = Self::thumb_key(volume_id, &rel, meta.len(), mtime_ns);
+        let target = self
+            .cache_dir
+            .join("card_thumbs")
+            .join(&key[..2])
+            .join(format!("{key}_{size}.jpg"));
+        if target.is_file() {
+            return Ok(fs::read(target)?);
+        }
+        let bytes = self.platform.thumbnails.thumbnail_jpeg(&abs, size)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = target.with_extension("jpg.part");
+        fs::write(&tmp, &bytes)?;
+        fs::rename(&tmp, &target)?;
+        self.note_cache_write();
+        Ok(bytes)
+    }
+
+    /// Original bytes of a card photo (used when a full-size card review is needed).
+    pub fn card_photo_bytes(&self, volume_id: &str, rel_path: &str) -> CoreResult<Vec<u8>> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        let abs = pathing::safe_join_rel(root, rel_path)
+            .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
+        Ok(fs::read(abs)?)
+    }
+
+    // ------------------------------------------------------------------
+    // Card scanning and ingest
+    // ------------------------------------------------------------------
+
+    /// Read-only scan of a card: photo files with dates, sizes and quick hashes.
+    /// The result is cached for 60 seconds per volume, so plan → confirm → start
+    /// only reads the card once.
+    pub fn scan_card(&self, volume_id: &str) -> CoreResult<CardScan> {
+        if let Ok(g) = self.card_scan_cache.lock() {
+            if let Some((cached_volume, at, scan)) = g.as_ref() {
+                if cached_volume == volume_id && at.elapsed().as_secs() < 60 {
+                    return Ok(scan.clone());
+                }
+            }
+        }
+        let scan = self.scan_card_uncached(volume_id)?;
+        if let Ok(mut g) = self.card_scan_cache.lock() {
+            *g = Some((
+                volume_id.to_string(),
+                std::time::Instant::now(),
+                scan.clone(),
+            ));
+        }
+        Ok(scan)
+    }
+
+    fn scan_card_uncached(&self, volume_id: &str) -> CoreResult<CardScan> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        let vol = self.store.get_volume(volume_id)?;
+        let volume_name = vol
+            .as_ref()
+            .map(|v| v.display_name())
+            .unwrap_or_else(|| volume_id.to_string());
+        let mut photos: Vec<CardPhoto> = Vec::new();
+        let mut videos_skipped = 0usize;
+        let mut total_bytes = 0u64;
+
+        for entry in WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 || !e.file_type().is_dir() {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                name != "$recycle.bin" && name != "system volume information"
+            })
+        {
+            let Ok(entry) = entry else { continue };
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let ext = exif::ext_lower(path);
+            if !exif::is_media_path(path) {
+                continue;
+            }
+            let is_video = exif::is_video_path(path);
+            let _ = &mut videos_skipped;
+            let rel = match path.strip_prefix(&root) {
+                Ok(r) => pathing::normalize_rel(&r.to_string_lossy()),
+                Err(_) => continue,
+            };
+            let Ok(meta) = entry.metadata() else { continue };
+            let size = meta.len();
+            let md = exif::read_media_metadata(path);
+            let partial = hashing::partial_hash_file(path).ok();
+            let (y, m) = year_month_parts(md.taken_local.as_deref());
+            photos.push(CardPhoto {
+                filename: path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                rel_path: rel,
+                ext,
+                size_bytes: size,
+                date_source: if md.taken_local.is_some() {
+                    "exif".to_string()
+                } else {
+                    "none".to_string()
+                },
+                taken_local: md.taken_local,
+                taken_year: y,
+                taken_month: m,
+                partial_hash: partial,
+                gps_lat: md.gps.map(|g| g.lat),
+                gps_lon: md.gps.map(|g| g.lon),
+                is_video,
+            });
+            total_bytes += size;
+        }
+        photos.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        let years: Vec<i32> = photos.iter().filter_map(|p| p.taken_year).collect();
+        crate::logging::info(format!(
+            "card scanned: {volume_id} ({volume_name}): {} photos, {} videos skipped, {} bytes",
+            photos.len(),
+            videos_skipped,
+            total_bytes
+        ));
+        Ok(CardScan {
+            volume_id: volume_id.to_string(),
+            volume_name,
+            first_year: years.iter().min().copied(),
+            last_year: years.iter().max().copied(),
+            total_bytes,
+            videos_skipped,
+            photos,
+        })
+    }
+
+    fn select_card_photos<'a>(
+        scan: &'a CardScan,
+        selected: Option<&[String]>,
+    ) -> Vec<&'a CardPhoto> {
+        match selected {
+            None => scan.photos.iter().collect(),
+            Some(rels) => {
+                let set: HashSet<String> = rels.iter().map(|r| pathing::rel_path_key(r)).collect();
+                scan.photos
+                    .iter()
+                    .filter(|p| set.contains(&pathing::rel_path_key(&p.rel_path)))
+                    .collect()
+            }
+        }
+    }
+
+    /// Resolve the destination drive (slot + volume) for a capture year using
+    /// the active approved plan and the current drive bindings.
+    /// Resolve where new photos of `year` should be stored.
+    /// Simple setup: one destination drive chosen in Instellingen → Locaties.
+    /// Advanced (legacy): the active year→drive plan.
+    fn resolve_target(&self, year: Option<i32>) -> CoreResult<(String, Volume)> {
+        let settings = self.store.get_settings()?;
+        if let Some(vol_id) = settings
+            .destination_volume_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let volume = self
+                .store
+                .get_volume(vol_id)?
+                .ok_or_else(|| CoreError::DriveMissing("the selected drive".to_string()))?;
+            if !self.roots.contains_key(vol_id) {
+                return Err(CoreError::DriveMissing(volume.display_name()));
+            }
+            let label = volume.display_name();
+            return Ok((label, volume));
+        }
+
+        let plan = self.store.active_plan()?.ok_or(CoreError::NoActivePlan)?;
+        let drive_key = match year {
+            Some(y) => plan
+                .drive_for_year(y)
+                .ok_or(CoreError::YearNotInPlan(y))?
+                .to_string(),
+            None => plan
+                .drive_for_unknown()
+                .ok_or(CoreError::NoActivePlan)?
+                .to_string(),
+        };
+        let drive = self
+            .store
+            .get_drive(&drive_key)?
+            .ok_or_else(|| CoreError::NotFound(format!("drive {drive_key}")))?;
+        let volume_id = drive.volume_id.clone().ok_or_else(|| {
+            CoreError::DriveMissing(format!("{} has not been linked yet", drive.display_name))
+        })?;
+        let volume = self
+            .store
+            .get_volume(&volume_id)?
+            .ok_or_else(|| CoreError::DriveMissing(drive.display_name.clone()))?;
+        if !self.roots.contains_key(&volume_id) {
+            return Err(CoreError::DriveMissing(volume.display_name()));
+        }
+        let vol_name = volume.display_name();
+        let label = if drive.display_name == vol_name {
+            drive.display_name.clone()
+        } else {
+            format!("{} · {}", drive.display_name, vol_name)
+        };
+        Ok((label, volume))
+    }
+
+    fn build_plan(
+        &self,
+        volume_id: &str,
+        selected: Option<&[String]>,
+        album_id: Option<i64>,
+    ) -> CoreResult<(IngestPlan, Vec<PlannedItem>, Vec<&'static str>)> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        let scan = self.scan_card(volume_id)?;
+        let chosen = Self::select_card_photos(&scan, selected);
+        let album = match album_id {
+            Some(id) => self.store.get_album(id)?,
+            None => None,
+        };
+
+        // Same-batch duplicates (size → partial → full).
+        let mut batch: Vec<BatchFile> = chosen
+            .iter()
+            .map(|p| BatchFile {
+                rel_path: p.rel_path.clone(),
+                full_path: pathing::join_rel(&root, &p.rel_path),
+                size_bytes: p.size_bytes,
+                partial_hash: p.partial_hash.clone().unwrap_or_default(),
+                full_hash: None,
+            })
+            .collect();
+        let batch_dups = duplicates::mark_batch_duplicates(&mut batch);
+        let mut batch_duplicate_rels: Vec<String> = Vec::new();
+        for (i, dup) in batch_dups.iter().enumerate() {
+            if dup.is_some() {
+                batch_duplicate_rels.push(chosen[i].rel_path.clone());
+            }
+        }
+
+        let mut conflicts: Vec<ConflictItem> = Vec::new();
+        let mut issues: Vec<PlanIssue> = Vec::new();
+        let mut planned: Vec<PlannedItem> = Vec::new();
+        let mut target_names: Vec<String> = Vec::new();
+        let mut first_target_error: Option<CoreError> = None;
+        // Bytes that will be written per destination volume (excluding same-batch
+        // duplicates and items that cannot be placed). Conflicts are included
+        // conservatively; skipped conflicts only make the real copy smaller.
+        let mut bytes_needed: HashMap<String, u64> = HashMap::new();
+
+        for (i, p) in chosen.iter().enumerate() {
+            if batch_dups[i].is_some() {
+                continue; // same content earlier in this batch → skipped automatically
+            }
+            // Duplicate against the library.
+            let src_abs = pathing::join_rel(&root, &p.rel_path);
+            if let Some(partial) = p.partial_hash.as_deref() {
+                let full_hash = batch[i].full_hash.as_deref();
+                if let Ok(Some(m)) = duplicates::find_existing_duplicate(
+                    &self.store,
+                    &self.roots,
+                    volume_id,
+                    &p.rel_path,
+                    &src_abs,
+                    p.size_bytes,
+                    partial,
+                    full_hash,
+                ) {
+                    conflicts.push(ConflictItem {
+                        rel_path: p.rel_path.clone(),
+                        filename: p.filename.clone(),
+                        size_bytes: p.size_bytes,
+                        existing_photo_id: m.photo.id,
+                        existing_rel_path: m.photo.rel_path.clone(),
+                        existing_album: m.photo.album_ids.first().and_then(|id| {
+                            self.store.get_album(*id).ok().flatten().map(|a| a.name)
+                        }),
+                    });
+                }
+            }
+            // Destination through the approved plan.
+            match self.resolve_target(p.taken_year) {
+                Ok((label, vol)) => {
+                    let dest_rel = pathing::dest_rel_path(p.taken_year, p.taken_month, &p.filename);
+                    if !target_names.contains(&label) {
+                        target_names.push(label);
+                    }
+                    *bytes_needed.entry(vol.id.clone()).or_insert(0) += p.size_bytes;
+                    planned.push(PlannedItem {
+                        rel_path: p.rel_path.clone(),
+                        dest_volume_id: vol.id.clone(),
+                        dest_rel_path: dest_rel,
+                    });
+                }
+                Err(e) => {
+                    let (code, message, detail) = match &e {
+                        CoreError::NoActivePlan => (
+                            "no_plan",
+                            "No destination has been chosen yet. Ask the administrator to pick a drive in Settings.".to_string(),
+                            None,
+                        ),
+                        CoreError::YearNotInPlan(y) => (
+                            "year_not_in_plan",
+                            format!("Photos from {y} do not fit in the drive plan yet. Ask the administrator to adjust the plan."),
+                            Some(y.to_string()),
+                        ),
+                        CoreError::DriveMissing(name) => (
+                            "drive_missing",
+                            format!("Connect {name} to save these photos."),
+                            Some(name.clone()),
+                        ),
+                        other => ("error", other.to_string(), None),
+                    };
+                    if first_target_error.is_none() {
+                        first_target_error = Some(e);
+                    }
+                    issues.push(PlanIssue {
+                        rel_path: p.rel_path.clone(),
+                        filename: p.filename.clone(),
+                        code: code.to_string(),
+                        message,
+                        detail,
+                    });
+                }
+            }
+        }
+
+        // Free-space preflight: refuse honestly before anything is copied when
+        // a destination drive cannot hold this batch (never spill to another drive).
+        let mut full_issues: Vec<PlanIssue> = Vec::new();
+        for (vol_id, need) in &bytes_needed {
+            if let Ok(Some(vol)) = self.store.get_volume(vol_id) {
+                if vol.free_bytes > 0 && *need > vol.free_bytes {
+                    let name = vol.display_name();
+                    crate::logging::warn(format!(
+                        "not enough free space on {vol_id} ({name}): need {need} bytes, {} bytes free",
+                        vol.free_bytes
+                    ));
+                    full_issues.push(PlanIssue {
+                        rel_path: String::new(),
+                        filename: String::new(),
+                        code: "drive_full".to_string(),
+                        message: format!("There is not enough space on {name}. Ask the administrator to free up space."),
+                        detail: Some(name.clone()),
+                    });
+                }
+            }
+        }
+        issues.extend(full_issues);
+
+        let target_summary = if target_names.is_empty() {
+            "—".to_string()
+        } else {
+            target_names.join(" en ")
+        };
+        let plan = IngestPlan {
+            volume_id: volume_id.to_string(),
+            album,
+            selected_count: chosen.len(),
+            target_summary,
+            conflicts,
+            batch_duplicates: batch_duplicate_rels,
+            issues: issues.clone(),
+            can_start: issues.is_empty() && !chosen.is_empty(),
+        };
+        Ok((plan, planned, Vec::new()))
+    }
+
+    /// Compute the ingest plan for the selected card photos (no changes on disk).
+    pub fn plan_ingest(
+        &self,
+        volume_id: &str,
+        selected: Option<&[String]>,
+        album_id: Option<i64>,
+    ) -> CoreResult<IngestPlan> {
+        Ok(self.build_plan(volume_id, selected, album_id)?.0)
+    }
+
+    /// Create the ingest job (journal) and return it ready to run. Duplicates
+    /// listed in `keep_duplicates` (rel paths) are copied; other conflicts are
+    /// skipped. Same-batch duplicates are always skipped.
+    pub fn start_ingest(
+        &mut self,
+        volume_id: &str,
+        selected: Option<&[String]>,
+        album_id: Option<i64>,
+        keep_duplicates: &[String],
+    ) -> CoreResult<Job> {
+        let (plan, planned, _) = self.build_plan(volume_id, selected, album_id)?;
+        if plan.selected_count == 0 {
+            return Err(CoreError::InvalidInput(
+                "er zijn geen foto's gekozen".to_string(),
+            ));
+        }
+        if !plan.issues.is_empty() {
+            // Report the first blocking issue as a typed error.
+            return Err(self
+                .resolve_target_for_plan(&plan)
+                .err()
+                .unwrap_or(CoreError::NoActivePlan));
+        }
+        let keep: HashSet<String> = keep_duplicates
+            .iter()
+            .map(|r| pathing::rel_path_key(r))
+            .collect();
+        let conflict_set: HashSet<String> = plan
+            .conflicts
+            .iter()
+            .map(|c| pathing::rel_path_key(&c.rel_path))
+            .collect();
+        let batch_dup_set: HashSet<String> = plan
+            .batch_duplicates
+            .iter()
+            .map(|r| pathing::rel_path_key(r))
+            .collect();
+        let scan = self.scan_card(volume_id)?;
+        let chosen = Self::select_card_photos(&scan, selected);
+        let planned_by_key: HashMap<String, &PlannedItem> = planned
+            .iter()
+            .map(|p| (pathing::rel_path_key(&p.rel_path), p))
+            .collect();
+
+        let job = self.store.create_job("ingest", Some(volume_id), album_id)?;
+        let mut seq = 0i64;
+        for p in chosen {
+            let key = pathing::rel_path_key(&p.rel_path);
+            if batch_dup_set.contains(&key) {
+                self.store.add_job_item(
+                    &job.id,
+                    seq,
+                    volume_id,
+                    &p.rel_path,
+                    None,
+                    None,
+                    p.size_bytes,
+                    ItemState::Skipped,
+                    Some("batch_duplicate"),
+                )?;
+                seq += 1;
+                continue;
+            }
+            let Some(pl) = planned_by_key.get(&key) else {
+                continue; // unplaceable item; plan_ingest refused to start anyway
+            };
+            let is_conflict = conflict_set.contains(&key);
+            let (state, decision) = if is_conflict && !keep.contains(&key) {
+                (ItemState::Skipped, Some("duplicate"))
+            } else if is_conflict {
+                (ItemState::Pending, Some("keep"))
+            } else {
+                (ItemState::Pending, None)
+            };
+            self.store.add_job_item(
+                &job.id,
+                seq,
+                volume_id,
+                &p.rel_path,
+                Some(&pl.dest_volume_id),
+                Some(&pl.dest_rel_path),
+                p.size_bytes,
+                state,
+                decision,
+            )?;
+            seq += 1;
+        }
+        let full = self
+            .store
+            .get_job(&job.id)?
+            .ok_or_else(|| CoreError::NotFound(job.id.clone()))?;
+        crate::logging::info(format!(
+            "ingest job {} created: volume {volume_id}, album {:?}, {} items, {} duplicate choices kept",
+            job.id,
+            album_id,
+            seq,
+            keep.len()
+        ));
+        Ok(full)
+    }
+
+    fn resolve_target_for_plan(&self, plan: &IngestPlan) -> CoreResult<()> {
+        // Re-derive the blocking error for the first issue.
+        for issue in &plan.issues {
+            match issue.code.as_str() {
+                "no_plan" => return Err(CoreError::NoActivePlan),
+                "year_not_in_plan" => {
+                    if let Ok(y) = issue.filename.parse::<i32>() {
+                        return Err(CoreError::YearNotInPlan(y));
+                    }
+                    return Err(CoreError::YearNotInPlan(0));
+                }
+                "drive_missing" => return Err(CoreError::DriveMissing(issue.message.clone())),
+                _ => return Err(CoreError::Other(issue.message.clone())),
+            }
+        }
+        Ok(())
+    }
+
+    /// Run or resume an ingest job.
+    pub fn run_job(&mut self, job_id: &str) -> CoreResult<RunOutcome> {
+        let roots = self.roots.clone();
+        let out = copy::run_job(
+            &self.store,
+            job_id,
+            &|id| roots.get(id).cloned(),
+            &mut |_, _, _| {},
+        )?;
+        self.invalidate_card_cache();
+        crate::logging::info(format!(
+            "job {job_id}: state={} done={} skipped={} failed={} remaining={} missing_volume={:?} error={:?}",
+            out.state, out.done, out.skipped, out.failed, out.remaining, out.missing_volume, out.error
+        ));
+        if let Some(err) = &out.error {
+            crate::logging::warn(format!("job {job_id}: {err}"));
+        }
+        Ok(out)
+    }
+
+    /// Undo an ingest job (hash-checked removal of created files).
+    pub fn undo_job(&self, job_id: &str) -> CoreResult<UndoReport> {
+        let report = copy::undo_job(&self.store, job_id, &|id| self.roots.get(id).cloned())?;
+        crate::logging::info(format!(
+            "job {job_id} undone: removed={} skipped_changed={} skipped_missing={} folders_pruned={}",
+            report.removed, report.skipped_changed, report.skipped_missing, report.dirs_pruned
+        ));
+        Ok(report)
+    }
+
+    pub fn job_items(&self, job_id: &str) -> CoreResult<Vec<JobItem>> {
+        self.store.job_items(job_id)
+    }
+
+    pub fn job_view(&self, job_id: &str) -> CoreResult<JobView> {
+        let job = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("job {job_id}")))?;
+        let items = self.store.job_items(job_id)?;
+        let album_name = match job.album_id {
+            Some(id) => self.store.get_album(id)?.map(|a| a.name),
+            None => None,
+        };
+        let source_volume_name = match &job.source_volume_id {
+            Some(id) => self.store.get_volume(id)?.map(|v| v.display_name()),
+            None => None,
+        };
+        Ok(JobView {
+            job,
+            items,
+            album_name,
+            source_volume_name,
+        })
+    }
+
+    pub fn recent_jobs(&self, limit: i64) -> CoreResult<Vec<Job>> {
+        self.store.list_jobs(limit)
+    }
+
+    // ------------------------------------------------------------------
+    // Albums
+    // ------------------------------------------------------------------
+
+    pub fn create_album(&self, name: &str, origin: &str) -> CoreResult<Album> {
+        self.store.create_album(name, origin)
+    }
+
+    pub fn list_albums(&self) -> CoreResult<Vec<Album>> {
+        self.store.list_albums()
+    }
+
+    /// Case/spacing/punctuation-insensitive match against existing albums:
+    /// "vakantie  2026!" matches "Vakantie 2026". Used by the UI to ask
+    /// "Bedoel je: Vakantie 2026?" before creating a near-duplicate.
+    pub fn find_similar_album(&self, name: &str) -> CoreResult<Option<Album>> {
+        fn norm(s: &str) -> String {
+            s.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(|c| c.to_lowercase())
+                .collect()
+        }
+        let key = norm(name);
+        if key.is_empty() {
+            return Ok(None);
+        }
+        for a in self.store.list_albums()? {
+            if norm(&a.name) == key {
+                return Ok(Some(a));
+            }
+        }
+        Ok(None)
+    }
+
+    // ------------------------------------------------------------------
+    // Drives and plan
+    // ------------------------------------------------------------------
+
+    pub fn ensure_default_drives(&self) -> CoreResult<()> {
+        self.store.ensure_default_drives()
+    }
+
+    pub fn drives(&self) -> CoreResult<Vec<Drive>> {
+        self.store.list_drives()
+    }
+
+    pub fn update_drive(&self, key: &str, display_name: &str, active: bool) -> CoreResult<()> {
+        let mut d = self
+            .store
+            .get_drive(key)?
+            .ok_or_else(|| CoreError::NotFound(format!("drive {key}")))?;
+        d.display_name = display_name.trim().to_string();
+        d.active = active;
+        self.store.upsert_drive(&d)
+    }
+
+    pub fn bind_drive(
+        &self,
+        key: &str,
+        volume_id: Option<&str>,
+        physical_label: Option<&str>,
+    ) -> CoreResult<()> {
+        self.store.bind_drive(key, volume_id, physical_label)
+    }
+
+    /// Propose a plan from the PowerShell inventory JSON. `slots` maps drive
+    /// slots to inventory drive letters, e.g. `[("A","D"),("B","E")]`.
+    pub fn propose_plan_from_inventory(
+        &self,
+        inventory_json: &str,
+        slots: &[(String, String)],
+    ) -> CoreResult<PlanProposal> {
+        let report: InventoryReport = inventory::parse(inventory_json)?;
+        let years = inventory::year_sizes(&report);
+        let drives_inv = &report.drives;
+        // Unassigned inventory drives (not listed in slots) become extra slots in letter order.
+        let mut capacities: Vec<DriveCapacity> = Vec::new();
+        let mut used_letters: HashSet<String> = HashSet::new();
+        for (slot, letter) in slots {
+            let l = letter.trim().trim_end_matches(':').to_ascii_uppercase();
+            used_letters.insert(l.clone());
+            if let Some(d) = drives_inv
+                .iter()
+                .find(|d| d.letter.trim_end_matches(':').to_ascii_uppercase() == l)
+            {
+                let name = self
+                    .store
+                    .get_drive(slot)?
+                    .map(|d| d.display_name)
+                    .unwrap_or_else(|| format!("Schijf {slot}"));
+                capacities.push(inventory::drive_capacity(slot, &name, d));
+            }
+        }
+        // If no slots were given (or none matched), auto-assign A, B, C, ... in inventory order.
+        if capacities.is_empty() {
+            let keys = ["A", "B", "C", "D"];
+            for (i, d) in drives_inv.iter().enumerate() {
+                if let Some(k) = keys.get(i) {
+                    capacities.push(inventory::drive_capacity(k, &format!("Schijf {k}"), d));
+                }
+            }
+        }
+        Ok(planner::propose(&years, &capacities))
+    }
+
+    pub fn propose_plan(&self, years: &[YearSize], drives: &[DriveCapacity]) -> PlanProposal {
+        planner::propose(years, drives)
+    }
+
+    /// Save a proposal as a draft plan (inactive until approved by the worker).
+    pub fn save_plan_proposal(&self, proposal: &PlanProposal) -> CoreResult<Plan> {
+        self.store.save_draft_plan(&proposal.entries)
+    }
+
+    /// Approve a plan: bind drive slots to volumes, set physical labels, activate.
+    pub fn approve_plan(
+        &self,
+        plan_id: i64,
+        bindings: &[(String, Option<String>, Option<String>)],
+    ) -> CoreResult<()> {
+        for (key, volume_id, label) in bindings {
+            self.store
+                .bind_drive(key, volume_id.as_deref(), label.as_deref())?;
+        }
+        self.store.approve_plan(plan_id)?;
+        crate::logging::info(format!(
+            "drive plan {plan_id} approved ({} bindings)",
+            bindings.len()
+        ));
+        Ok(())
+    }
+
+    pub fn active_plan(&self) -> CoreResult<Option<ActivePlan>> {
+        self.store.active_plan()
+    }
+
+    // ------------------------------------------------------------------
+    // Settings / PIN
+    // ------------------------------------------------------------------
+
+    pub fn settings(&self) -> CoreResult<Settings> {
+        self.store.get_settings()
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> CoreResult<Settings> {
+        self.store.save_settings(s)?;
+        self.store.add_event(None, "settings_saved", "{}")?;
+        self.store.get_settings()
+    }
+
+    pub fn pin_is_set(&self) -> CoreResult<bool> {
+        Ok(self.store.get_setting("pin_hash")?.is_some())
+    }
+
+    /// Set or change the worker PIN. When a PIN already exists, `current`
+    /// must match it (with the usual lockout rules).
+    pub fn set_pin(&mut self, current: Option<&str>, new_pin: &str) -> CoreResult<()> {
+        auth::validate_pin(new_pin)?;
+        if self.pin_is_set()? {
+            let cur = current.ok_or(CoreError::WrongPin)?;
+            self.verify_pin(cur)?;
+        }
+        let hash = auth::hash_pin(new_pin)?;
+        self.store.set_setting("pin_hash", &hash)?;
+        self.store.add_event(None, "pin_changed", "{}")?;
+        Ok(())
+    }
+
+    /// Verify the worker PIN with a simple lockout: 5 wrong attempts lock it
+    /// for 60 seconds.
+    pub fn verify_pin(&mut self, pin: &str) -> CoreResult<()> {
+        let now = self.platform.clock.now_ms();
+        if let Some(until) = self.pin_locked_until_ms {
+            if now < until {
+                return Err(CoreError::PinLocked((until - now).div_ceil(1000)));
+            }
+            self.pin_locked_until_ms = None;
+            self.pin_failures = 0;
+        }
+        let Some(hash) = self.store.get_setting("pin_hash")? else {
+            return Err(CoreError::PinNotSet);
+        };
+        if auth::verify_pin(pin, &hash) {
+            self.pin_failures = 0;
+            return Ok(());
+        }
+        self.pin_failures += 1;
+        crate::logging::warn(format!("wrong PIN (attempt {})", self.pin_failures));
+        if self.pin_failures >= MAX_PIN_FAILURES {
+            self.pin_locked_until_ms = Some(now + PIN_LOCK_MS);
+            self.pin_failures = 0;
+            return Err(CoreError::PinLocked(PIN_LOCK_MS / 1000));
+        }
+        Err(CoreError::WrongPin)
+    }
+
+    /// Clear a forgotten PIN (worker recovery: only via local settings file / reset command).
+    pub fn clear_pin(&self) -> CoreResult<()> {
+        self.store
+            .conn
+            .execute("DELETE FROM settings WHERE key = 'pin_hash'", [])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // History ("Vandaag gedaan")
+    // ------------------------------------------------------------------
+
+    pub fn events(&self, limit: i64) -> CoreResult<Vec<crate::db::Event>> {
+        self.store.list_events(limit)
+    }
+
+    /// Record a non-job event (e.g. album created, photo opened? no — privacy).
+    pub fn add_note_event(&self, event_type: &str, payload: &str) -> CoreResult<()> {
+        self.store.add_event(None, event_type, payload)
+    }
+
+    // ------------------------------------------------------------------
+    // Questions for the administrator ("I have a question")
+    // ------------------------------------------------------------------
+
+    /// A user writes down a question. It gets no immediate answer; the
+    /// worker sees it later in the PIN-protected settings.
+    pub fn ask_question(
+        &self,
+        text: &str,
+        context: Option<&str>,
+    ) -> CoreResult<crate::db::Question> {
+        let q = self.store.add_question(text, context)?;
+        crate::logging::info(format!(
+            "question #{} saved (context {:?})",
+            q.id, q.context
+        ));
+        self.store.add_event(
+            None,
+            "question_asked",
+            &serde_json::json!({"id": q.id, "context": q.context}).to_string(),
+        )?;
+        Ok(q)
+    }
+
+    /// Questions for the worker: open ones first (newest first).
+    pub fn questions(&self, include_resolved: bool) -> CoreResult<Vec<crate::db::Question>> {
+        self.store.list_questions(include_resolved)
+    }
+
+    /// Mark a question as handled, optionally with a short note.
+    pub fn resolve_question(&self, id: i64, answer: Option<&str>) -> CoreResult<()> {
+        self.store.resolve_question(id, answer)?;
+        crate::logging::info(format!("question #{id} resolved"));
+        self.store.add_event(
+            None,
+            "question_resolved",
+            &serde_json::json!({"id": id}).to_string(),
+        )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Filesystem helpers for callers (tests / dev tools)
+    // ------------------------------------------------------------------
+
+    /// Read the first path component of a photo's location on disk (for tests).
+    pub fn photo_abs_path(&self, photo: &Photo) -> Option<PathBuf> {
+        self.roots
+            .get(&photo.volume_id)
+            .map(|root| pathing::join_rel(root, &photo.rel_path))
+    }
+
+    /// Path helper: build the absolute path for a stored photo.
+    pub fn abs_path(root: &Path, rel: &str) -> PathBuf {
+        pathing::join_rel(root, rel)
+    }
+}

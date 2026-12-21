@@ -1,0 +1,684 @@
+// Kiekbuddy desktop shell: a thin Tauri 2 layer over `kiekbuddy-core`.
+// All business rules live in the core; commands here only marshal data and
+// base64-encode images for the webview.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use kiekbuddy_core::copy::{RunOutcome, UndoReport};
+use kiekbuddy_core::db::{Event, Store};
+use kiekbuddy_core::error::WireError;
+use kiekbuddy_core::indexer::ScanStats;
+use kiekbuddy_core::model::*;
+use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
+use kiekbuddy_core::service::{CardScan, IngestPlan, JobView, LibraryOverview};
+use kiekbuddy_core::{AppService, CoreError, CoreResult};
+use serde::Deserialize;
+use tauri::{Emitter, Manager, State};
+
+struct ServiceState {
+    svc: AppService,
+}
+
+type Shared = Arc<Mutex<ServiceState>>;
+
+/// Run a closure against the service on the blocking thread pool so slow work
+/// (copying, hashing, indexing, thumbnail generation) never freezes the window.
+async fn run_blocking<T, F>(state: &State<'_, Shared>, f: F) -> Result<T, WireError>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut AppService) -> CoreResult<T> + Send + 'static,
+{
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = shared
+            .lock()
+            .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+        f(&mut guard.svc).map_err(WireError::from)
+    })
+    .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+}
+
+fn data_url(bytes: Vec<u8>, mime: &str) -> String {
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:{mime};base64,{b64}")
+}
+
+// ---------------------------------------------------------------------------
+// Volumes, overview, library
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn app_overview(state: State<'_, Shared>) -> Result<LibraryOverview, WireError> {
+    run_blocking(&state, |s| s.overview()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn refresh_volumes(state: State<'_, Shared>) -> Result<Vec<ConnectedVolume>, WireError> {
+    run_blocking(&state, |s| s.refresh_volumes()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn library(
+    state: State<'_, Shared>,
+    filter: PhotoFilter,
+) -> Result<Vec<LibraryItem>, WireError> {
+    run_blocking(&state, move |s| s.library(&filter)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn viewer_context(
+    state: State<'_, Shared>,
+    filter: PhotoFilter,
+    limit: Option<i64>,
+) -> Result<Vec<i64>, WireError> {
+    run_blocking(&state, move |s| {
+        s.viewer_context(&filter, limit.unwrap_or(2000))
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn library_by_ids(
+    state: State<'_, Shared>,
+    ids: Vec<i64>,
+) -> Result<Vec<LibraryItem>, WireError> {
+    run_blocking(&state, move |s| s.library_by_ids(&ids)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn albums(state: State<'_, Shared>) -> Result<Vec<Album>, WireError> {
+    run_blocking(&state, |s| s.list_albums()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn create_album(
+    state: State<'_, Shared>,
+    name: String,
+    origin: Option<String>,
+) -> Result<Album, WireError> {
+    run_blocking(&state, move |s| {
+        s.create_album(&name, origin.as_deref().unwrap_or("client"))
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn find_similar_album(
+    state: State<'_, Shared>,
+    name: String,
+) -> Result<Option<Album>, WireError> {
+    run_blocking(&state, move |s| s.find_similar_album(&name)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn scan_volume(state: State<'_, Shared>, volume_id: String) -> Result<ScanStats, WireError> {
+    run_blocking(&state, move |s| s.scan_volume(&volume_id)).await
+}
+
+/// Top-level folders on a drive that contain photos (for the location picker).
+#[tauri::command(rename_all = "snake_case")]
+async fn photo_folders(
+    state: State<'_, Shared>,
+    volume_id: String,
+) -> Result<Vec<kiekbuddy_core::service::FolderInfo>, WireError> {
+    run_blocking(&state, move |s| s.photo_folders(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn photo_image(
+    state: State<'_, Shared>,
+    photo_id: i64,
+    tier: String,
+) -> Result<String, WireError> {
+    let (bytes, mime) = run_blocking(&state, move |s| s.image_bytes(photo_id, &tier)).await?;
+    Ok(data_url(bytes, &mime))
+}
+
+/// 320 px JPEG thumbnail (data URL) of a photo on an inserted card.
+#[tauri::command(rename_all = "snake_case")]
+async fn card_thumb(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_path: String,
+) -> Result<String, WireError> {
+    let bytes = run_blocking(&state, move |s| {
+        s.card_thumbnail_bytes(&volume_id, &rel_path, kiekbuddy_core::service::THUMB_SIZE)
+    })
+    .await?;
+    Ok(data_url(bytes, "image/jpeg"))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn card_photo(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_path: String,
+) -> Result<String, WireError> {
+    let mime = match std::path::Path::new(&rel_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("heic") | Some("heif") => "image/heic",
+        _ => "image/jpeg",
+    };
+    let bytes = run_blocking(&state, move |s| s.card_photo_bytes(&volume_id, &rel_path)).await?;
+    Ok(data_url(bytes, mime))
+}
+
+// ---------------------------------------------------------------------------
+// Ingest
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn card_scan(state: State<'_, Shared>, volume_id: String) -> Result<CardScan, WireError> {
+    run_blocking(&state, move |s| s.scan_card(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn plan_ingest(
+    state: State<'_, Shared>,
+    volume_id: String,
+    selected: Option<Vec<String>>,
+    album_id: Option<i64>,
+) -> Result<IngestPlan, WireError> {
+    run_blocking(&state, move |s| {
+        s.plan_ingest(&volume_id, selected.as_deref(), album_id)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn start_ingest(
+    state: State<'_, Shared>,
+    volume_id: String,
+    selected: Option<Vec<String>>,
+    album_id: Option<i64>,
+    keep_duplicates: Vec<String>,
+) -> Result<Job, WireError> {
+    run_blocking(&state, move |s| {
+        s.start_ingest(&volume_id, selected.as_deref(), album_id, &keep_duplicates)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn run_job(state: State<'_, Shared>, job_id: String) -> Result<RunOutcome, WireError> {
+    run_blocking(&state, move |s| s.run_job(&job_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn job_view(state: State<'_, Shared>, job_id: String) -> Result<JobView, WireError> {
+    run_blocking(&state, move |s| s.job_view(&job_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn undo_job(state: State<'_, Shared>, job_id: String) -> Result<UndoReport, WireError> {
+    run_blocking(&state, move |s| s.undo_job(&job_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn recent_jobs(state: State<'_, Shared>, limit: Option<i64>) -> Result<Vec<Job>, WireError> {
+    run_blocking(&state, move |s| s.recent_jobs(limit.unwrap_or(20))).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn eject_volume(state: State<'_, Shared>, volume_id: String) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.eject_volume(&volume_id)).await
+}
+
+// ---------------------------------------------------------------------------
+// Settings / PIN / history
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn settings(state: State<'_, Shared>) -> Result<Settings, WireError> {
+    run_blocking(&state, |s| s.settings()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn save_settings(
+    state: State<'_, Shared>,
+    settings: Settings,
+) -> Result<Settings, WireError> {
+    run_blocking(&state, move |s| s.save_settings(&settings)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn pin_is_set(state: State<'_, Shared>) -> Result<bool, WireError> {
+    run_blocking(&state, |s| s.pin_is_set()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn verify_pin(state: State<'_, Shared>, pin: String) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.verify_pin(&pin)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_pin(
+    state: State<'_, Shared>,
+    current: Option<String>,
+    new_pin: String,
+) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.set_pin(current.as_deref(), &new_pin)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn events(state: State<'_, Shared>, limit: Option<i64>) -> Result<Vec<Event>, WireError> {
+    run_blocking(&state, move |s| s.events(limit.unwrap_or(50))).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn add_note_event(
+    state: State<'_, Shared>,
+    event_type: String,
+    payload: String,
+) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.add_note_event(&event_type, &payload)).await
+}
+
+// ---------------------------------------------------------------------------
+// Questions for the administrator
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn ask_question(
+    state: State<'_, Shared>,
+    text: String,
+    context: Option<String>,
+) -> Result<kiekbuddy_core::db::Question, WireError> {
+    run_blocking(&state, move |s| s.ask_question(&text, context.as_deref())).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn questions(
+    state: State<'_, Shared>,
+    include_resolved: Option<bool>,
+) -> Result<Vec<kiekbuddy_core::db::Question>, WireError> {
+    run_blocking(&state, move |s| {
+        s.questions(include_resolved.unwrap_or(false))
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn resolve_question(
+    state: State<'_, Shared>,
+    id: i64,
+    answer: Option<String>,
+) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.resolve_question(id, answer.as_deref())).await
+}
+
+// ---------------------------------------------------------------------------
+// Drives and plan
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct InventorySlot {
+    drive_key: String,
+    letter: String,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn propose_plan_from_inventory(
+    state: State<'_, Shared>,
+    inventory_json: String,
+    slots: Vec<InventorySlot>,
+) -> Result<PlanProposal, WireError> {
+    let pairs: Vec<(String, String)> = slots.into_iter().map(|s| (s.drive_key, s.letter)).collect();
+    run_blocking(&state, move |s| {
+        s.propose_plan_from_inventory(&inventory_json, &pairs)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn propose_plan(
+    state: State<'_, Shared>,
+    years: Vec<YearSize>,
+    drives: Vec<DriveCapacity>,
+) -> Result<PlanProposal, WireError> {
+    run_blocking(&state, move |s| Ok(s.propose_plan(&years, &drives))).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn save_plan_proposal(
+    state: State<'_, Shared>,
+    proposal: PlanProposal,
+) -> Result<Plan, WireError> {
+    run_blocking(&state, move |s| s.save_plan_proposal(&proposal)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn approve_plan(
+    state: State<'_, Shared>,
+    plan_id: i64,
+    bindings: Vec<(String, Option<String>, Option<String>)>,
+) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.approve_plan(plan_id, &bindings)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn update_drive(
+    state: State<'_, Shared>,
+    key: String,
+    display_name: String,
+    active: bool,
+) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.update_drive(&key, &display_name, active)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn bind_drive(
+    state: State<'_, Shared>,
+    key: String,
+    volume_id: Option<String>,
+    physical_label: Option<String>,
+) -> Result<(), WireError> {
+    run_blocking(&state, move |s| {
+        s.bind_drive(&key, volume_id.as_deref(), physical_label.as_deref())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Autostart (per-user Run key on Windows; no-op elsewhere)
+// ---------------------------------------------------------------------------
+
+/// Enable/disable starting Kiekbuddy at sign-in for the current user.
+/// Uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no admin needed).
+#[tauri::command(rename_all = "snake_case")]
+fn set_autostart(enabled: bool) -> Result<(), WireError> {
+    kiekbuddy_core::logging::info(format!("setting autostart: {enabled}"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let status = if enabled {
+            let exe = std::env::current_exe().map_err(|e| {
+                WireError::from(CoreError::Other(format!("executable path not found: {e}")))
+            })?;
+            let value = format!("\"{}\"", exe.display());
+            std::process::Command::new("reg")
+                .args([
+                    "add",
+                    key,
+                    "/v",
+                    "Kiekbuddy",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &value,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+        } else {
+            std::process::Command::new("reg")
+                .args(["delete", key, "/v", "Kiekbuddy", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+        };
+        // The previous app name may have left its own Run value behind.
+        let _ = std::process::Command::new("reg")
+            .args(["delete", key, "/v", "Fotomap", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        match status {
+            Ok(s) if s.success() || !enabled => {}
+            Ok(s) => {
+                kiekbuddy_core::logging::warn(format!("autostart: reg exited with {s}"));
+                return Err(WireError::from(CoreError::Other(
+                    "Could not change the autostart setting.".to_string(),
+                )));
+            }
+            Err(e) => {
+                kiekbuddy_core::logging::warn(format!("autostart: could not start reg: {e}"));
+                return Err(WireError::from(CoreError::Other(format!(
+                    "Could not change the autostart setting: {e}"
+                ))));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics: local log file (worker troubleshooting)
+// ---------------------------------------------------------------------------
+
+/// Last lines of the local log file (`%LOCALAPPDATA%\Kiekbuddy\logs\kiekbuddy.log`).
+#[tauri::command(rename_all = "snake_case")]
+fn log_tail(lines: Option<u32>) -> String {
+    kiekbuddy_core::logging::tail(lines.unwrap_or(200) as usize, 60_000)
+}
+
+/// Full path of the local log file, for the worker.
+#[tauri::command(rename_all = "snake_case")]
+fn log_path() -> Option<String> {
+    kiekbuddy_core::logging::log_path().map(|p| p.to_string_lossy().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// External links (map viewer)
+// ---------------------------------------------------------------------------
+
+/// Open a map link in the system browser / Windows Maps. Only the two link
+/// shapes Kiekbuddy itself builds are allowed; nothing else is opened.
+#[tauri::command(rename_all = "snake_case")]
+fn open_external(url: String) -> Result<(), WireError> {
+    let allowed = url.starts_with("https://www.openstreetmap.org/?mlat=")
+        || url.starts_with("bingmaps:?cp=")
+        || url.starts_with("mailto:");
+    if !allowed {
+        return Err(WireError::from(CoreError::InvalidInput(
+            "deze link mag niet worden geopend".to_string(),
+        )));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url.as_str()])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// In-app updates (Tauri updater plugin; endpoint + public key live in
+// tauri.conf.json and point at the GitHub release's latest.json)
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    version: String,
+    current_version: String,
+    notes: Option<String>,
+    date: Option<String>,
+}
+
+fn updater_error(context: &str, e: impl std::fmt::Display) -> WireError {
+    WireError::from(CoreError::Other(format!("{context}: {e}")))
+}
+
+/// Version of the running app (from Cargo/tauri config).
+#[tauri::command(rename_all = "snake_case")]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Ask the configured update endpoint whether a newer version exists.
+#[tauri::command(rename_all = "snake_case")]
+async fn check_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, WireError> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app
+        .updater()
+        .map_err(|e| updater_error("updater unavailable", e))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| updater_error("update check failed", e))?;
+    Ok(update.map(|u| UpdateInfo {
+        version: u.version.clone(),
+        current_version: u.current_version.clone(),
+        notes: u.body.clone(),
+        date: u.date.map(|d| d.to_string()),
+    }))
+}
+
+/// Download, verify the signature and install the newest version. On Windows
+/// the app exits automatically when the installer starts; on other platforms
+/// it restarts after installing. Emits `update-progress` events while
+/// downloading (`{ downloaded, total }`, bytes).
+#[tauri::command(rename_all = "snake_case")]
+async fn install_update(app: tauri::AppHandle) -> Result<(), WireError> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app
+        .updater()
+        .map_err(|e| updater_error("updater unavailable", e))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| updater_error("update check failed", e))?
+    else {
+        return Ok(());
+    };
+    kiekbuddy_core::logging::info(format!("installing update {}", update.version));
+    let progress_app = app.clone();
+    let mut downloaded: u64 = 0;
+    let mut last_emit: u64 = 0;
+    update
+        .download_and_install(
+            move |chunk_len, content_len| {
+                downloaded += chunk_len as u64;
+                let total = content_len.filter(|t| *t > 0);
+                let finished = total == Some(downloaded);
+                if finished || downloaded - last_emit >= 256 * 1024 {
+                    last_emit = downloaded;
+                    let _ = progress_app.emit(
+                        "update-progress",
+                        serde_json::json!({ "downloaded": downloaded, "total": total }),
+                    );
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| updater_error("update install failed", e))?;
+    kiekbuddy_core::logging::info("update installed");
+    #[cfg(not(windows))]
+    app.restart();
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .setup(|app| {
+            let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
+            let data_dir = base.join("Kiekbuddy");
+            let cache_dir = dirs::cache_dir()
+                .unwrap_or_else(|| base.clone())
+                .join("Kiekbuddy");
+            kiekbuddy_core::migrate::migrate_legacy_data_dir(&data_dir);
+            kiekbuddy_core::migrate::migrate_legacy_data_dir(&cache_dir);
+            std::fs::create_dir_all(&data_dir)?;
+            let log_dir = data_dir.join("logs");
+            kiekbuddy_core::logging::init(&log_dir)?;
+            kiekbuddy_core::logging::info(format!(
+                "--- Kiekbuddy {} gestart ({} {}) ---",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ));
+            kiekbuddy_core::logging::info(format!("data directory: {}", data_dir.display()));
+            let panic_log_dir = log_dir.clone();
+            std::panic::set_hook(Box::new(move |info| {
+                let _ = std::fs::create_dir_all(&panic_log_dir);
+                kiekbuddy_core::logging::error(format!("PANIC: {info}"));
+                eprintln!("Kiekbuddy panic: {info}");
+            }));
+            let store = Store::open(&data_dir.join(kiekbuddy_core::DB_FILE_NAME))?;
+            let mut svc = AppService::new(store, kiekbuddy_platform::default_platform(), cache_dir);
+            let _ = svc.ensure_default_drives();
+            let _ = svc.refresh_volumes();
+            app.manage(Arc::new(Mutex::new(ServiceState { svc })));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_overview,
+            refresh_volumes,
+            library,
+            library_by_ids,
+            viewer_context,
+            albums,
+            create_album,
+            find_similar_album,
+            scan_volume,
+            photo_folders,
+            photo_image,
+            card_photo,
+            card_thumb,
+            card_scan,
+            plan_ingest,
+            start_ingest,
+            run_job,
+            job_view,
+            undo_job,
+            recent_jobs,
+            eject_volume,
+            settings,
+            save_settings,
+            pin_is_set,
+            verify_pin,
+            set_pin,
+            events,
+            add_note_event,
+            ask_question,
+            questions,
+            resolve_question,
+            propose_plan_from_inventory,
+            propose_plan,
+            save_plan_proposal,
+            approve_plan,
+            update_drive,
+            bind_drive,
+            set_autostart,
+            log_tail,
+            log_path,
+            open_external,
+            app_version,
+            check_update,
+            install_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Fout bij het starten van Kiekbuddy");
+}

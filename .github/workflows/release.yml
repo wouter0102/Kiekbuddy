@@ -1,0 +1,110 @@
+name: Windows release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    name: Build Kiekbuddy installer + updater manifest (NSIS)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Tests (core + platform)
+        run: cargo test -p kiekbuddy-core -p kiekbuddy-platform
+      - name: Build UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Build Windows installer (NSIS, English + Dutch, signed updater artifacts)
+        working-directory: crates/kiekbuddy-desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx --yes @tauri-apps/cli@^2 build
+      - name: Locate installer + signature, write latest.json
+        id: locate
+        shell: pwsh
+        run: |
+          $candidates = @()
+          foreach ($root in @("target", "crates/kiekbuddy-desktop/target")) {
+            if (Test-Path $root) {
+              $candidates += Get-ChildItem -Path $root -Recurse -Filter "*-setup.exe" -ErrorAction SilentlyContinue
+            }
+          }
+          $exe = $candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $exe) { throw "No NSIS installer found" }
+          $sig = "$($exe.FullName).sig"
+          if (-not (Test-Path $sig)) { throw "No updater signature found at $sig - are the TAURI_SIGNING_PRIVATE_KEY secrets set?" }
+          $conf = Get-Content "crates/kiekbuddy-desktop/tauri.conf.json" -Raw | ConvertFrom-Json
+          $version = $conf.version
+          $tag = "${{ github.ref_name }}"
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $tag -ne "v$version" -and $tag -ne $version) {
+            throw "Tag $tag does not match version $version in tauri.conf.json"
+          }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          $downloadUrl = "https://github.com/${{ github.repository }}/releases/download/$tag/$($exe.Name)"
+          $signature = (Get-Content $sig -Raw).Trim()
+          $latest = [ordered]@{
+            version   = $version
+            notes     = "Kiekbuddy $tag"
+            pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url       = $downloadUrl
+              }
+            }
+          }
+          $latest | ConvertTo-Json -Depth 6 | Set-Content -Path "latest.json" -Encoding utf8
+          "path=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sig=$sig" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "latest=$((Resolve-Path latest.json).Path)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "name=$($exe.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Installer: $($exe.FullName)"
+          Write-Host "SHA-256:   $hash"
+          Write-Host "Updater:   $downloadUrl"
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kiekbuddy-Windows-installer
+          path: |
+            ${{ steps.locate.outputs.path }}
+            ${{ steps.locate.outputs.sig }}
+            ${{ steps.locate.outputs.latest }}
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $exe = "${{ steps.locate.outputs.path }}"
+          $sig = "${{ steps.locate.outputs.sig }}"
+          $latest = "${{ steps.locate.outputs.latest }}"
+          $hash = "${{ steps.locate.outputs.sha256 }}"
+          $notes = @"
+          Kiekbuddy Windows installer ($tag).
+
+          Download and run the installer; Kiekbuddy keeps itself up to date from then on
+          (Settings -> General -> Updates -> Check for updates).
+
+          SHA-256: ``$hash``
+
+          The installer is unsigned. Windows SmartScreen may warn: choose 'More info' and then 'Run anyway'.
+          "@
+          gh release create $tag $exe $sig $latest --title "Kiekbuddy $tag" --notes $notes

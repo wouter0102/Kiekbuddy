@@ -1,0 +1,23 @@
+[package]
+name = "kiekbuddy-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core domain logic for Kiekbuddy: index, drive plan, verified ingest, library, viewer state"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+blake3.workspace = true
+kamadak-exif.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+argon2.workspace = true
+image.workspace = true
+walkdir.workspace = true
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+[dev-dependencies]
+tempfile.workspace = true

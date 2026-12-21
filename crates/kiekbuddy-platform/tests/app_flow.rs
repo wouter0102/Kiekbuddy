@@ -1,0 +1,800 @@
+//! End-to-end test of AppService with fake volumes: index → plan → scan card →
+//! duplicates → verified ingest → thumbnails/preview offline → undo → eject → PIN.
+
+use std::fs;
+use std::path::Path;
+
+use kiekbuddy_core::db::Store;
+use kiekbuddy_core::model::*;
+use kiekbuddy_core::planner::{DriveCapacity, YearSize};
+use kiekbuddy_core::service::AppService;
+use kiekbuddy_core::testutil;
+use kiekbuddy_core::CoreError;
+use kiekbuddy_platform::{FakePlatform, FakeVolumeSpec};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+struct Env {
+    _dir: tempfile::TempDir,
+    svc: AppService,
+    fake: FakePlatform,
+    card_dir: std::path::PathBuf,
+    drive_a: std::path::PathBuf,
+    drive_b: std::path::PathBuf,
+}
+
+fn build_env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let card = dir.path().join("card");
+    let drive_a = dir.path().join("drive_a");
+    let drive_b = dir.path().join("drive_b");
+    fs::create_dir_all(card.join("DCIM/100CANON")).unwrap();
+    fs::create_dir_all(&drive_a).unwrap();
+    fs::create_dir_all(&drive_b).unwrap();
+
+    // --- card contents (real decodable JPEGs with EXIF) ---------------------
+    testutil::write_real_exif_jpeg(
+        &card.join("DCIM/100CANON/IMG_2024_A.JPG"),
+        [200, 60, 60],
+        800,
+        600,
+        Some("2024:07:14 10:00:00"),
+        Some((48.8584, 2.2945)),
+    );
+    testutil::write_real_exif_jpeg(
+        &card.join("DCIM/100CANON/IMG_2024_DUP.JPG"),
+        [60, 200, 60],
+        800,
+        600,
+        Some("2024:07:15 11:00:00"),
+        None,
+    );
+    testutil::write_real_exif_jpeg(
+        &card.join("DCIM/100CANON/IMG_2025.JPG"),
+        [60, 60, 200],
+        640,
+        480,
+        Some("2025:01:02 09:30:00"),
+        None,
+    );
+    testutil::write_png(&card.join("DCIM/100CANON/geen_datum.png"), [220, 180, 40]);
+    testutil::write_exif_jpeg_full(
+        &card.join("DCIM/100CANON/IMG_2023_OUD.JPG"),
+        Some("2023:05:05 12:00:00"),
+        None,
+    );
+    // identical copy of IMG_2024_A later on the card → same-batch duplicate
+    fs::create_dir_all(card.join("DCIM/extra")).unwrap();
+    fs::copy(
+        card.join("DCIM/100CANON/IMG_2024_A.JPG"),
+        card.join("DCIM/extra/extra_kopie.JPG"),
+    )
+    .unwrap();
+
+    // --- library already has a copy of IMG_2024_DUP on drive A -------------
+    let existing = drive_a.join("Foto's/2024/2024-06/IMG_2024_DUP.JPG");
+    fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    fs::copy(card.join("DCIM/100CANON/IMG_2024_DUP.JPG"), &existing).unwrap();
+
+    let specs = vec![
+        FakeVolumeSpec {
+            id: "fake:card".into(),
+            root: card.clone(),
+            label: "SD-kaart".into(),
+            is_removable: true,
+            letter: Some("F".into()),
+            ..FakeVolumeSpec::new("fake:card", &card, "SD-kaart")
+        },
+        FakeVolumeSpec {
+            id: "fake:A".into(),
+            root: drive_a.clone(),
+            label: "Foto-HDD 1".into(),
+            worker_name: Some("Schijf A".into()),
+            is_removable: true,
+            letter: Some("D".into()),
+            ..FakeVolumeSpec::new("fake:A", &drive_a, "Foto-HDD 1")
+        },
+        FakeVolumeSpec {
+            id: "fake:B".into(),
+            root: drive_b.clone(),
+            label: "Foto-HDD 2".into(),
+            worker_name: Some("Schijf B".into()),
+            is_removable: true,
+            letter: Some("E".into()),
+            ..FakeVolumeSpec::new("fake:B", &drive_b, "Foto-HDD 2")
+        },
+    ];
+    let fake = FakePlatform::new(specs);
+    let store = Store::open_in_memory().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let mut svc = AppService::new(store, fake.handles(), cache_dir);
+    svc.refresh_volumes().unwrap();
+    Env {
+        _dir: dir,
+        svc,
+        fake,
+        card_dir: card,
+        drive_a,
+        drive_b,
+    }
+}
+
+fn approve_plan(env: &mut Env) {
+    let svc = &env.svc;
+    svc.ensure_default_drives().unwrap();
+    // Slots: A and B active, C/D inactive.
+    svc.update_drive("A", "Schijf A", true).unwrap();
+    svc.update_drive("B", "Schijf B", true).unwrap();
+    svc.update_drive("C", "Schijf C", false).unwrap();
+    svc.update_drive("D", "Schijf D", false).unwrap();
+    svc.bind_drive("A", Some("fake:A"), None).unwrap();
+    svc.bind_drive("B", Some("fake:B"), None).unwrap();
+
+    let years = vec![
+        YearSize {
+            year_key: "2024".into(),
+            year: Some(2024),
+            bytes: 60 * GIB,
+        },
+        YearSize {
+            year_key: "2025".into(),
+            year: Some(2025),
+            bytes: 30 * GIB,
+        },
+        YearSize {
+            year_key: "unknown".into(),
+            year: None,
+            bytes: 1 * GIB,
+        },
+    ];
+    let drives = vec![
+        DriveCapacity {
+            drive_key: "A".into(),
+            display_name: "Schijf A".into(),
+            capacity_bytes: 100 * GIB,
+            free_bytes: 100 * GIB,
+            non_photo_bytes: 0,
+        },
+        DriveCapacity {
+            drive_key: "B".into(),
+            display_name: "Schijf B".into(),
+            capacity_bytes: 100 * GIB,
+            free_bytes: 100 * GIB,
+            non_photo_bytes: 0,
+        },
+    ];
+    let proposal = svc.propose_plan(&years, &drives);
+    assert!(proposal.overflow_years.is_empty());
+    // A: 2024 (60) fits (usable 80, remaining 20); 2025 (30) doesn't fit A → B (remaining 50); unknown → B (remaining 49 > 20)
+    let d = |y: i32| {
+        proposal
+            .entries
+            .iter()
+            .find(|e| e.year == Some(y))
+            .unwrap()
+            .drive_key
+            .clone()
+    };
+    assert_eq!(d(2024), "A");
+    assert_eq!(d(2025), "B");
+    let draft = svc.save_plan_proposal(&proposal).unwrap();
+    let bindings = vec![
+        (
+            "A".to_string(),
+            Some("fake:A".to_string()),
+            Some("A · 2024".to_string()),
+        ),
+        (
+            "B".to_string(),
+            Some("fake:B".to_string()),
+            Some("B · 2025".to_string()),
+        ),
+    ];
+    svc.approve_plan(draft.id, &bindings).unwrap();
+}
+
+#[test]
+fn full_ingest_flow_with_duplicates_conflicts_and_undo() {
+    let mut env = build_env();
+    approve_plan(&mut env);
+
+    // Index existing drive A (one existing photo, copy of the card's IMG_2024_DUP).
+    let stats = env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!(stats.photos_seen, 1);
+    assert_eq!(env.svc.store.count_photos().unwrap(), 1);
+
+    // Scan card (read-only, nothing in the library changes).
+    let scan = env.svc.scan_card("fake:card").unwrap();
+    assert_eq!(
+        scan.photos.len(),
+        6,
+        "{:?}",
+        scan.photos.iter().map(|p| &p.rel_path).collect::<Vec<_>>()
+    );
+    assert_eq!(scan.first_year, Some(2023));
+    assert_eq!(scan.last_year, Some(2025));
+    assert_eq!(scan.videos_skipped, 0);
+    assert_eq!(env.svc.store.count_photos().unwrap(), 1);
+
+    // Select all except the 2023 photo (not covered by the year plan) and except
+    // one copy of the batch duplicate (we keep the "extra" one to see same-batch skip).
+    let selected: Vec<String> = scan
+        .photos
+        .iter()
+        .filter(|p| p.rel_path != "DCIM/100CANON/IMG_2023_OUD.JPG")
+        .map(|p| p.rel_path.clone())
+        .collect();
+    assert_eq!(selected.len(), 5);
+
+    let plan = env
+        .svc
+        .plan_ingest("fake:card", Some(&selected), None)
+        .unwrap();
+    assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+    assert!(plan.can_start);
+    assert_eq!(plan.selected_count, 5);
+    assert_eq!(plan.conflicts.len(), 1);
+    assert_eq!(plan.conflicts[0].filename, "IMG_2024_DUP.JPG");
+    assert_eq!(plan.conflicts[0].existing_album, None);
+    assert_eq!(plan.batch_duplicates.len(), 1);
+    assert!(
+        plan.batch_duplicates[0].contains("extra_kopie.JPG")
+            || plan.batch_duplicates[0].contains("IMG_2024_A.JPG")
+    );
+    assert!(plan.target_summary.contains("Schijf A"));
+    assert!(plan.target_summary.contains("Schijf B"));
+
+    // Selecting the 2023 photo yields a blocking issue instead of a failure at copy time.
+    let plan_bad = env.svc.plan_ingest("fake:card", None, None).unwrap();
+    assert!(!plan_bad.can_start);
+    assert!(plan_bad.issues.iter().any(|i| i.code == "year_not_in_plan"));
+
+    // Create a new album and start the ingest; the duplicate is skipped by default.
+    let album = env
+        .svc
+        .create_album("Vakantie Frankrijk 2024", "client")
+        .unwrap();
+    let job = env
+        .svc
+        .start_ingest("fake:card", Some(&selected), Some(album.id), &[])
+        .unwrap();
+    let items = env.svc.job_items(&job.id).unwrap();
+    assert_eq!(items.len(), 5);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.state == ItemState::Pending)
+            .count(),
+        3
+    );
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.state == ItemState::Skipped)
+            .count(),
+        2
+    );
+
+    let out = env.svc.run_job(&job.id).unwrap();
+    assert!(
+        out.is_finished(),
+        "state {} error {:?}",
+        out.state,
+        out.error
+    );
+    assert_eq!(
+        (out.done, out.skipped, out.failed, out.remaining),
+        (3, 2, 0, 0)
+    );
+
+    // Files landed on the right drives in the immutable date layout.
+    assert!(env
+        .drive_a
+        .join("Foto's/2024/2024-07/IMG_2024_A.JPG")
+        .is_file());
+    assert!(env
+        .drive_b
+        .join("Foto's/2025/2025-01/IMG_2025.JPG")
+        .is_file());
+    assert!(env
+        .drive_b
+        .join("Foto's/Onbekende datum/geen_datum.png")
+        .is_file());
+    assert!(!env
+        .drive_a
+        .join("Foto's/2024/2024-07/IMG_2024_DUP (2).JPG")
+        .exists());
+    assert!(!env
+        .drive_a
+        .join("Foto's/2024/2024-07/extra_kopie.JPG")
+        .exists());
+    // Source card untouched.
+    assert_eq!(
+        walkdir::WalkDir::new(&env.card_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .count(),
+        6
+    );
+
+    // Library now has 4 photos: 1 existing + 3 new; new ones are in the album.
+    assert_eq!(env.svc.store.count_photos().unwrap(), 4);
+    let lib = env
+        .svc
+        .library(&PhotoFilter {
+            album_id: Some(album.id),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(lib.len(), 3);
+    let a = lib
+        .iter()
+        .find(|i| i.photo.filename == "IMG_2024_A.JPG")
+        .unwrap();
+    assert_eq!(a.photo.volume_id, "fake:A");
+    assert_eq!(a.photo.taken_local.as_deref(), Some("2024-07-14T10:00:00"));
+    assert!((a.photo.gps_lat.unwrap() - 48.8584).abs() < 1e-3);
+    assert!((a.photo.gps_lon.unwrap() - 2.2945).abs() < 1e-3);
+    assert_eq!(a.volume_name, "Schijf A");
+    assert!(a.volume_online);
+    assert_eq!(a.album_names, vec!["Vakantie Frankrijk 2024".to_string()]);
+    assert!(a.photo.content_hash.is_some());
+
+    // Thumbnails + previews are generated from originals, then served from cache offline.
+    let (thumb_bytes, mime) = env.svc.image_bytes(a.photo.id, "thumb").unwrap();
+    assert_eq!(mime, "image/jpeg");
+    let thumb_img = image::load_from_memory(&thumb_bytes).unwrap();
+    assert!(thumb_img.width() <= 320 && thumb_img.height() <= 320 && thumb_img.width() > 0);
+    let (preview_bytes, _) = env.svc.image_bytes(a.photo.id, "preview").unwrap();
+    assert!(image::load_from_memory(&preview_bytes).unwrap().width() >= 320);
+    let (orig, orig_mime) = env.svc.image_bytes(a.photo.id, "original").unwrap();
+    assert_eq!(orig_mime, "image/jpeg");
+    assert_eq!(
+        orig,
+        fs::read(env.drive_a.join("Foto's/2024/2024-07/IMG_2024_A.JPG")).unwrap()
+    );
+
+    // Unplug drive A → photo still visible, preview works from cache, original is unavailable.
+    env.fake.unplug("fake:A");
+    env.svc.refresh_volumes().unwrap();
+    let lib2 = env.svc.library(&PhotoFilter::default()).unwrap();
+    let a2 = lib2.iter().find(|i| i.photo.id == a.photo.id).unwrap();
+    assert!(!a2.volume_online);
+    assert!(a2.preview_cached);
+    assert!(env.svc.image_bytes(a.photo.id, "preview").is_ok());
+    assert!(matches!(
+        env.svc.image_bytes(a.photo.id, "original"),
+        Err(CoreError::DriveMissing(_))
+    ));
+    // Viewing context for the album still lists all three photos.
+    let ctx = env
+        .svc
+        .viewer_context(
+            &PhotoFilter {
+                album_id: Some(album.id),
+                ..Default::default()
+            },
+            100,
+        )
+        .unwrap();
+    assert_eq!(ctx.len(), 3);
+
+    // Undo removes the created files (drive A needed; plug it back in).
+    env.fake.plug(FakeVolumeSpec {
+        id: "fake:A".into(),
+        root: env.drive_a.clone(),
+        label: "Foto-HDD 1".into(),
+        worker_name: Some("Schijf A".into()),
+        letter: Some("D".into()),
+        ..FakeVolumeSpec::new("fake:A", &env.drive_a, "Foto-HDD 1")
+    });
+    env.svc.refresh_volumes().unwrap();
+    let report = env.svc.undo_job(&job.id).unwrap();
+    assert_eq!(report.removed, 3, "{:?}", report);
+    assert!(!env
+        .drive_a
+        .join("Foto's/2024/2024-07/IMG_2024_A.JPG")
+        .exists());
+    assert!(!env
+        .drive_b
+        .join("Foto's/2025/2025-01/IMG_2025.JPG")
+        .exists());
+    // The empty month folder created by the job is pruned; the year folder stays
+    // because the pre-existing photo in 2024-06 still lives there.
+    assert!(!env.drive_a.join("Foto's/2024/2024-07").exists());
+    assert!(env
+        .drive_a
+        .join("Foto's/2024/2024-06/IMG_2024_DUP.JPG")
+        .is_file());
+    assert!(env.drive_a.join("Foto's").is_dir());
+    assert_eq!(env.svc.store.count_photos().unwrap(), 1);
+    // Card still has all six files.
+    assert_eq!(
+        walkdir::WalkDir::new(&env.card_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .count(),
+        6
+    );
+}
+
+#[test]
+fn keeping_a_duplicate_copies_it_with_a_collision_name() {
+    let mut env = build_env();
+    approve_plan(&mut env);
+    let dup_rel = "DCIM/100CANON/IMG_2024_DUP.JPG".to_string();
+    let plan = env
+        .svc
+        .plan_ingest("fake:card", Some(std::slice::from_ref(&dup_rel)), None)
+        .unwrap();
+    assert_eq!(plan.conflicts.len(), 0, "index is empty yet → no conflict");
+    // No index yet → no conflict: copy succeeds into 2024-07. Now the copy engine indexed it, so a second plan sees the conflict.
+    let job = env
+        .svc
+        .start_ingest("fake:card", Some(std::slice::from_ref(&dup_rel)), None, &[])
+        .unwrap();
+    let out = env.svc.run_job(&job.id).unwrap();
+    assert_eq!(out.done, 1);
+    assert!(env
+        .drive_a
+        .join("Foto's/2024/2024-07/IMG_2024_DUP.JPG")
+        .is_file());
+    // Re-scan drive A isn't needed: copy engine indexed it. Plan again → conflict.
+    let plan2 = env
+        .svc
+        .plan_ingest("fake:card", Some(std::slice::from_ref(&dup_rel)), None)
+        .unwrap();
+    assert_eq!(plan2.conflicts.len(), 1);
+    // Keep the duplicate → copied under " (2).JPG" without overwriting.
+    let job2 = env
+        .svc
+        .start_ingest(
+            "fake:card",
+            Some(std::slice::from_ref(&dup_rel)),
+            None,
+            &[dup_rel.clone()],
+        )
+        .unwrap();
+    let out2 = env.svc.run_job(&job2.id).unwrap();
+    assert!(out2.is_finished());
+    assert_eq!(out2.done, 1);
+    assert!(env
+        .drive_a
+        .join("Foto's/2024/2024-07/IMG_2024_DUP.JPG")
+        .is_file());
+    assert!(env
+        .drive_a
+        .join("Foto's/2024/2024-07/IMG_2024_DUP (2).JPG")
+        .is_file());
+}
+
+#[test]
+fn missing_drive_pauses_and_plan_reports_it() {
+    let mut env = build_env();
+    approve_plan(&mut env);
+    // Unplug drive B: photos from 2025 / unknown cannot be placed.
+    env.fake.unplug("fake:B");
+    env.svc.refresh_volumes().unwrap();
+    let plan = env.svc.plan_ingest("fake:card", None, None).unwrap();
+    assert!(plan
+        .issues
+        .iter()
+        .any(|i| i.code == "drive_missing" || i.code == "year_not_in_plan"));
+    assert!(!plan.can_start);
+    // Only 2024 photos: still placeable on A (the 2023 one is out of plan).
+    let only_2024: Vec<String> = env
+        .svc
+        .scan_card("fake:card")
+        .unwrap()
+        .photos
+        .into_iter()
+        .filter(|p| p.taken_year == Some(2024))
+        .map(|p| p.rel_path)
+        .collect();
+    let plan_ok = env
+        .svc
+        .plan_ingest("fake:card", Some(&only_2024), None)
+        .unwrap();
+    assert!(plan_ok.issues.is_empty(), "{:?}", plan_ok.issues);
+    let job = env
+        .svc
+        .start_ingest("fake:card", Some(&only_2024), None, &[])
+        .unwrap();
+    // Drive B disappears between planning and running → pause, then resume after plugging it back.
+    env.fake.unplug("fake:A");
+    env.svc.refresh_volumes().unwrap();
+    let paused = env.svc.run_job(&job.id).unwrap();
+    assert!(paused.is_paused());
+    assert_eq!(paused.state, job_state::PAUSED_DRIVE);
+    assert_eq!(paused.missing_volume.as_deref(), Some("fake:A"));
+    env.fake.plug(FakeVolumeSpec {
+        id: "fake:A".into(),
+        root: env.drive_a.clone(),
+        label: "Foto-HDD 1".into(),
+        worker_name: Some("Schijf A".into()),
+        letter: Some("D".into()),
+        ..FakeVolumeSpec::new("fake:A", &env.drive_a, "Foto-HDD 1")
+    });
+    env.svc.refresh_volumes().unwrap();
+    let resumed = env.svc.run_job(&job.id).unwrap();
+    assert!(
+        resumed.is_finished(),
+        "state {} err {:?}",
+        resumed.state,
+        resumed.error
+    );
+    assert_eq!(resumed.done, 2);
+}
+
+#[test]
+fn eject_and_pin() {
+    let mut env = build_env();
+    // Ejecting the card removes it; the fake ejector recorded it.
+    env.svc.eject_volume("fake:card").unwrap();
+    assert_eq!(
+        env.fake.ejector.ejected.lock().unwrap().as_slice(),
+        ["fake:card"]
+    );
+    let vols = env.svc.refresh_volumes().unwrap();
+    assert!(vols
+        .iter()
+        .all(|v| !(v.volume.id == "fake:card" && v.online)));
+    let card_row = vols.iter().find(|v| v.volume.id == "fake:card").unwrap();
+    assert!(!card_row.volume.connected);
+    assert!(env
+        .svc
+        .card_photo_bytes("fake:card", "DCIM/100CANON/IMG_2024_A.JPG")
+        .is_err());
+
+    // PIN: set, verify, change, lockout.
+    assert!(!env.svc.pin_is_set().unwrap());
+    env.svc.set_pin(None, "2468").unwrap();
+    assert!(env.svc.pin_is_set().unwrap());
+    assert!(env.svc.verify_pin("2468").is_ok());
+    assert!(matches!(
+        env.svc.verify_pin("0000"),
+        Err(CoreError::WrongPin)
+    ));
+    // changing needs the current PIN
+    assert!(env.svc.set_pin(Some("0000"), "1357").is_err());
+    env.svc.set_pin(Some("2468"), "1357").unwrap();
+    assert!(env.svc.verify_pin("1357").is_ok());
+    // 5 wrong attempts → locked for 60 s
+    for _ in 0..4 {
+        assert!(matches!(
+            env.svc.verify_pin("9999"),
+            Err(CoreError::WrongPin)
+        ));
+    }
+    assert!(matches!(
+        env.svc.verify_pin("9999"),
+        Err(CoreError::PinLocked(60))
+    ));
+    assert!(matches!(
+        env.svc.verify_pin("1357"),
+        Err(CoreError::PinLocked(_))
+    ));
+    env.fake.clock.advance(60_001);
+    assert!(env.svc.verify_pin("1357").is_ok());
+}
+
+#[test]
+fn inventory_json_feeds_the_planner() {
+    let env = build_env();
+    let inv = r#"{
+      "schemaVersion": 1,
+      "totals": { "photos": 4, "gb": 90.0 },
+      "drives": [
+        { "letter": "D:", "label": "Foto 1", "driveType": "Removable", "sizeGB": 100, "freeGB": 100, "photos": 2, "photoGB": 70, "unknownDate": 0 },
+        { "letter": "E:", "label": "Foto 2", "driveType": "Removable", "sizeGB": 100, "freeGB": 100, "photos": 2, "photoGB": 20, "unknownDate": 1 }
+      ],
+      "years": [
+        { "year": "2024", "photos": 1, "gb": 60 },
+        { "year": "2025", "photos": 1, "gb": 30 },
+        { "year": "unknown", "photos": 1, "gb": 1 }
+      ]
+    }"#;
+    env.svc.ensure_default_drives().unwrap();
+    let proposal = env
+        .svc
+        .propose_plan_from_inventory(inv, &[("A".into(), "D".into()), ("B".into(), "E".into())])
+        .unwrap();
+    assert!(
+        proposal.overflow_years.is_empty(),
+        "{:?}",
+        proposal.warnings
+    );
+    let d = |y: i32| {
+        proposal
+            .entries
+            .iter()
+            .find(|e| e.year == Some(y))
+            .unwrap()
+            .drive_key
+            .clone()
+    };
+    assert_eq!(d(2024), "A");
+    assert_eq!(d(2025), "B");
+    let unk = proposal
+        .entries
+        .iter()
+        .find(|e| e.year_key == "unknown")
+        .unwrap();
+    assert_eq!(unk.drive_key, "B");
+    assert!(
+        proposal
+            .labels
+            .iter()
+            .any(|(k, v)| k == "A" && v == "A · 2024"),
+        "{:?}",
+        proposal.labels
+    );
+    let _ = Path::new(".");
+}
+
+#[test]
+fn card_thumbnails_are_downscaled_and_cached() {
+    let env = build_env();
+    // First call generates the 320 px thumbnail from the card original.
+    let first = env
+        .svc
+        .card_thumbnail_bytes("fake:card", "DCIM/100CANON/IMG_2024_A.JPG", 320)
+        .unwrap();
+    let img = image::load_from_memory(&first).unwrap();
+    assert!(img.width() <= 320 && img.height() <= 320);
+    assert_eq!((img.width(), img.height()), (320, 240));
+    assert!(
+        (first.len() as u64)
+            < std::fs::metadata(env.card_dir.join("DCIM/100CANON/IMG_2024_A.JPG"))
+                .unwrap()
+                .len()
+    );
+    // Second call is served from the cache and returns identical bytes.
+    let second = env
+        .svc
+        .card_thumbnail_bytes("fake:card", "DCIM/100CANON/IMG_2024_A.JPG", 320)
+        .unwrap();
+    assert_eq!(first, second);
+    let cache_root = env.svc.cache_dir.join("card_thumbs");
+    assert!(walkdir::WalkDir::new(&cache_root)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_type().is_file()));
+    // A missing card is reported as DriveMissing.
+    assert!(matches!(
+        env.svc.card_thumbnail_bytes("fake:nope", "DCIM/x.JPG", 320),
+        Err(CoreError::DriveMissing(_))
+    ));
+}
+
+#[test]
+fn questions_are_captured_for_the_worker() {
+    let env = build_env();
+    assert!(env.svc.questions(false).unwrap().is_empty());
+    let q1 = env
+        .svc
+        .ask_question("  Hoe maak ik een nieuwe map?  ", Some("hulp"))
+        .unwrap();
+    let q2 = env
+        .svc
+        .ask_question(
+            "Waar staat mijn foto van de Eiffeltoren?",
+            Some("fotoviewer"),
+        )
+        .unwrap();
+    assert_eq!(q1.text, "Hoe maak ik een nieuwe map?");
+    let open = env.svc.questions(false).unwrap();
+    assert_eq!(open.len(), 2);
+    assert_eq!(open[0].id, q2.id);
+    env.svc
+        .resolve_question(q1.id, Some("Onder Nieuwe map."))
+        .unwrap();
+    let open = env.svc.questions(false).unwrap();
+    assert_eq!(open.len(), 1);
+    let all = env.svc.questions(true).unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().any(|q| q.id == q1.id && q.resolved_at.is_some()));
+    // The activity log records both events for "Vandaag gedaan".
+    let ev = env.svc.events(20).unwrap();
+    assert!(ev.iter().any(|e| e.event_type == "question_asked"));
+    assert!(ev.iter().any(|e| e.event_type == "question_resolved"));
+}
+
+#[test]
+fn simple_location_setup_destination_folders_and_card_reader() {
+    let mut env = build_env();
+    env.svc.refresh_volumes().unwrap();
+    // No drive plan at all: only "destination = Schijf B" and chosen folders.
+    let mut settings = env.svc.settings().unwrap();
+    settings.destination_volume_id = Some("fake:B".into());
+    settings.index_volumes = vec!["fake:A".into(), "fake:B".into()];
+    settings
+        .index_roots_by_volume
+        .insert("fake:A".into(), vec!["Foto's/2024".into()]);
+    env.svc.save_settings(&settings).unwrap();
+
+    // Top-level folders with photos on the card: DCIM (6 photo files incl. the copy).
+    let folders = env.svc.photo_folders("fake:card").unwrap();
+    assert_eq!(folders.len(), 1, "{folders:?}");
+    assert_eq!(folders[0].rel_path, "DCIM");
+    assert_eq!(folders[0].photo_count, 6);
+    assert!(env.svc.photo_folders("fake:nope").is_err());
+
+    // Folder-limited indexing: only drive A's "Foto's/2024" folder (1 existing photo).
+    let stats = env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!(stats.photos_seen, 1);
+
+    // Ingest ALL card photos (including the 2023 one) without any drive plan:
+    // everything goes to the chosen destination drive B.
+    let scan = env.svc.scan_card("fake:card").unwrap();
+    assert_eq!(scan.photos.len(), 6);
+    let plan = env.svc.plan_ingest("fake:card", None, None).unwrap();
+    assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+    assert!(plan.can_start);
+    assert_eq!(plan.target_summary, "Schijf B");
+    let job = env.svc.start_ingest("fake:card", None, None, &[]).unwrap();
+    let out = env.svc.run_job(&job.id).unwrap();
+    assert!(out.is_finished(), "state {} err {:?}", out.state, out.error);
+    // 4 copied; 1 batch duplicate + 1 duplicate of the already-indexed library photo
+    // (IMG_2024_DUP.JPG on drive A) are skipped by default.
+    assert_eq!((out.done, out.skipped, out.failed), (4, 2, 0));
+    assert!(env
+        .drive_b
+        .join("Foto's/2023/2023-05/IMG_2023_OUD.JPG")
+        .is_file());
+    assert!(env
+        .drive_b
+        .join("Foto's/2024/2024-07/IMG_2024_A.JPG")
+        .is_file());
+    assert!(env
+        .drive_b
+        .join("Foto's/2025/2025-01/IMG_2025.JPG")
+        .is_file());
+    assert!(env
+        .drive_b
+        .join("Foto's/Onbekende datum/geen_datum.png")
+        .is_file());
+
+    // If the chosen destination drive is unplugged the plan reports it honestly.
+    env.fake.unplug("fake:B");
+    env.svc.refresh_volumes().unwrap();
+    let plan2 = env
+        .svc
+        .plan_ingest(
+            "fake:card",
+            Some(&["DCIM/100CANON/IMG_2024_A.JPG".to_string()]),
+            None,
+        )
+        .unwrap();
+    assert!(!plan2.can_start);
+    assert!(plan2
+        .issues
+        .iter()
+        .any(|i| i.code == "drive_missing" && i.message.contains("Schijf B")));
+
+    // An assigned ingest volume is treated as a card source even without DCIM.
+    settings.ingest_volume_id = Some("fake:reader".into());
+    env.svc.save_settings(&settings).unwrap();
+    env.fake.plug(FakeVolumeSpec {
+        id: "fake:reader".into(),
+        root: env.card_dir.clone(),
+        label: "Kaartlezer".into(),
+        letter: Some("F".into()),
+        looks_like_card: Some(false),
+        ..FakeVolumeSpec::new("fake:reader", &env.card_dir, "Kaartlezer")
+    });
+    let vols = env.svc.refresh_volumes().unwrap();
+    let reader = vols.iter().find(|v| v.volume.id == "fake:reader").unwrap();
+    assert!(
+        reader.looks_like_card,
+        "assigned ingest volume should force card mode"
+    );
+    // A second (different) removable volume is a card source as well: the wizard
+    // lets the worker choose the source drive per import, so a new drive or a
+    // shifted drive letter never matters.
+    let plan_other = env.svc.plan_ingest("fake:reader", None, None);
+    // The destination drive B is still unplugged here → reported honestly.
+    assert!(plan_other.is_err() || !plan_other.unwrap().can_start);
+}
