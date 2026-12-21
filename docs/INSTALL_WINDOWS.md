@@ -16,24 +16,13 @@ use. The installer offers both languages (English first).
   `Kiekbuddy_<version>_x64-setup.exe`. Install it per-user; Kiekbuddy keeps
   itself up to date afterwards via **Settings → General → Updates → Check for
   updates** (signed in-app update from the same Release's `latest.json`).
-- **Portable download via tunnel** (for testing a local build without GitHub):
-
-The Windows `Kiekbuddy.exe` is cross-compiled locally (PE32+ x86-64, ± 14 MB) and
-packaged as a portable zip (`Kiekbuddy-portable.zip`, ± 4.9 MB). While the tunnel
-is running on the serving machine:
-
-- Download page: **https://keywords-batman-circle-chief.trycloudflare.com**
-- PowerShell one-liner (recommended): `irm https://keywords-batman-circle-chief.trycloudflare.com/install.ps1 | iex`
-- SHA-256 of the zip: `5C9AD530FFE3D3C62DF98A7486D581135949826537A8E9C60E3BFFA97BAABB10`
-
-`install.ps1` downloads the zip, verifies the SHA-256, extracts it to
-`%LOCALAPPDATA%\Kiekbuddy\app`, creates a **Kiekbuddy** shortcut on the desktop and
-starts `Kiekbuddy.exe`. On first start SmartScreen warns (unsigned exe):
-**More info → Run anyway** (Dutch Windows: **Meer informatie → Toch uitvoeren**).
-The tunnel runs with `--protocol http2` (TCP); the default QUIC/UDP tunnel kept
-dropping on some networks (Cloudflare error 1033). The tunnel stops when the
-machine or the process stops; after that, the GitHub Release route below is the
-permanent download location.
+- **Portable zip** (`Kiekbuddy-portable.zip`): only for testing a local build
+  without GitHub (see §2 "Alternative: one-off download via Cloudflare Quick
+  Tunnel" and `scripts/dist/publish-download.sh`). The portable copy unpacks to
+  `%LOCALAPPDATA%\Kiekbuddy\app`, creates a desktop shortcut and does **not**
+  update itself — for automatic updates install the NSIS installer from GitHub
+  Releases. On first start SmartScreen warns (unsigned exe): **More info → Run
+  anyway** (Dutch Windows: **Meer informatie → Toch uitvoeren**).
 
 ## 1. Building the installer
 
