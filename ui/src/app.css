@@ -166,20 +166,7 @@ img { max-width: 100%; display: block; }
 .help-chip { border: 1.5px solid var(--border-strong); background: var(--surface); border-radius: 999px; padding: 9px 18px; min-height: 44px; font-weight: 600; font-size: 16px; cursor: pointer; box-shadow: var(--shadow-soft); }
 .help-chip:hover { border-color: var(--primary); background: var(--primary-soft); }
 
-/* ---------- Home / library ---------- */
-.hero { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; margin-bottom: 24px; }
-.hero-main { background: linear-gradient(135deg, #2f6f73 0%, #25575a 100%); color: #f6f3ec; border-radius: 22px; padding: 28px 30px; box-shadow: var(--shadow); display: flex; flex-direction: column; justify-content: space-between; min-height: 220px; }
-.hero-main h1 { font-size: 34px; margin-bottom: 8px; }
-.hero-main p { color: #d9e7e4; max-width: 46ch; }
-.hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
-.hero-main .btn-secondary { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.35); color: #fff; }
-.hero-main .btn-secondary:hover { background: rgba(255,255,255,0.22); }
-.hero-main .btn-primary { background: #f6f3ec; color: #1e2a32; border-color: #f6f3ec; }
-.hero-main .btn-primary:hover { background: #fff; }
-.hero-side { display: grid; grid-template-columns: 1fr; gap: 12px; }
-.mini-stat { display: flex; align-items: center; gap: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px 18px; box-shadow: var(--shadow-soft); }
-.mini-stat .num { font-size: 26px; font-weight: 800; line-height: 1; }
-.mini-stat .lbl { font-size: 15px; color: var(--muted); }
+/* ---------- Library ---------- */
 .card-strip { display: flex; align-items: center; gap: 14px; background: var(--warning-soft); border: 1.5px solid #e8cfa4; color: #5b3a0e; border-radius: var(--radius-card); padding: 14px 18px; margin-bottom: 20px; flex-wrap: wrap; }
 .card-strip .grow { min-width: 220px; }
 
@@ -215,7 +202,7 @@ img { max-width: 100%; display: block; }
 
 .split { display: grid; grid-template-columns: 1.5fr 1fr; gap: 20px; align-items: start; }
 @media (max-width: 900px) {
-  .hero, .split { grid-template-columns: 1fr; }
+  .split { grid-template-columns: 1fr; }
   .drive-row { grid-template-columns: 44px 1fr auto; }
   .drive-row .hide-sm { display: none; }
   .topbar { padding: 10px 16px; }

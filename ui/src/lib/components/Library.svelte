@@ -145,10 +145,6 @@
     search = '';
   }
 
-  function scrollToLibrary() {
-    gridEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
   async function checkSimilar() {
     const name = newAlbumName.trim();
     if (!name) {
@@ -200,31 +196,6 @@
 </script>
 
 {#if overview}
-  <section class="hero" aria-label={t('library.overviewAria')}>
-    <div class="hero-main">
-      <div>
-        <h1>{t('library.greeting')}</h1>
-        <p class="hero-q">{t('library.question')}</p>
-      </div>
-      <div class="hero-actions">
-        <button class="btn btn-primary btn-lg" onclick={() => onOpenWizard(null)}>{t('library.getFromCard')}</button>
-        <button class="btn btn-secondary btn-lg" onclick={scrollToLibrary}>{t('library.viewPhotos')}</button>
-      </div>
-    </div>
-    <div class="hero-side">
-      <button class="mini-stat plain" onclick={scrollToLibrary}>
-        <span class="num">{overview.total_photos}</span><span class="lbl">{t('library.statPhotos')}</span>
-      </button>
-      {#if overview.unknown_date_count > 0}
-        <button class="mini-stat plain" onclick={() => { unknownDate = true; year = null; albumId = null; gridEl?.scrollIntoView({ behavior: 'smooth' }); }}>
-          <span class="num">{overview.unknown_date_count}</span><span class="lbl">{t('library.statNoDate')}</span>
-        </button>
-      {:else}
-        <div class="mini-stat"><span class="num">{overview.album_count}</span><span class="lbl">{t('library.statMaps')}</span></div>
-      {/if}
-    </div>
-  </section>
-
   {#if cardVol && showCardStrip}
     <div class="card-strip" role="status">
       <span aria-hidden="true" class="strip-icon">💳</span>
@@ -236,9 +207,9 @@
 
   <section bind:this={gridEl} class="stack" aria-label={t('library.sectionAria')}>
     <div class="row between wrap">
-      <div class="row">
-        <h2 style="margin: 0">{t('library.title')}</h2>
-        {#if !loading && !loadError}<span class="muted small">{photoCount(items.length)}{items.length >= limit ? '+' : ''}</span>{/if}
+      <div class="row" style="align-items: baseline">
+        <h1 style="margin: 0">{t('library.title')}</h1>
+        {#if !loading && !loadError}<span class="muted">{photoCount(items.length)}{items.length >= limit ? '+' : ''}</span>{/if}
       </div>
       {#if activeFilterCount > 0}
         <button class="btn btn-ghost btn-sm" onclick={clearFilters}>{t('library.clear', { n: activeFilterCount })}</button>
@@ -352,11 +323,6 @@
 {/if}
 
 <style>
-  .hero-main { min-height: 190px; }
-  .hero-q { font-size: 22px; color: #d9e7e4; margin: 0; }
-  .hero-side { grid-template-columns: 1fr 1fr; align-content: stretch; }
-  .mini-stat.plain { cursor: pointer; text-align: left; font: inherit; color: inherit; }
-  .mini-stat.plain:hover { border-color: var(--primary); background: var(--primary-soft); }
   .strip-icon { font-size: 24px; }
   .album-tile.new { border-style: dashed; color: var(--primary); font-weight: 600; }
   .new-album { margin-bottom: 14px; }
@@ -364,6 +330,5 @@
   .date-group + .date-group { margin-top: 22px; }
   .date-header { display: flex; align-items: baseline; gap: 10px; font-size: 21px; margin: 6px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
   .date-count { font-size: 15px; font-weight: 500; color: var(--muted); }
-  @media (max-width: 900px) { .hero-side { grid-template-columns: 1fr 1fr; } }
   .video-badge { position: absolute; left: 8px; top: 8px; background: rgba(19, 23, 26, 0.72); color: #fff; border-radius: 999px; padding: 3px 10px; font-size: 13px; font-weight: 600; }
 </style>

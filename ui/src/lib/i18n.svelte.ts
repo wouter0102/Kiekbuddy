@@ -44,14 +44,6 @@ export const nl = {
   'app.dismissToast': 'Melding sluiten',
 
   // ---- library / home -----------------------------------------------------------
-  'library.overviewAria': 'Overzicht',
-  'library.greeting': 'Hoi!',
-  'library.question': 'Wat wil je doen?',
-  'library.getFromCard': "Foto's van de kaart halen",
-  'library.viewPhotos': "Mijn foto's bekijken",
-  'library.statPhotos': "foto's",
-  'library.statNoDate': 'zonder datum',
-  'library.statMaps': 'mappen',
   'library.cardIn': 'Er zit een kaart in: {name}.',
   'library.cardSave': "Foto's bewaren",
   'library.sectionAria': "Mijn foto's",
@@ -464,14 +456,6 @@ export const en: Record<MessageKey, string> = {
   'app.dismissToast': 'Dismiss notification',
 
   // ---- library / home -----------------------------------------------------------
-  'library.overviewAria': 'Overview',
-  'library.greeting': 'Hi!',
-  'library.question': 'What would you like to do?',
-  'library.getFromCard': 'Get photos off the card',
-  'library.viewPhotos': 'View my photos',
-  'library.statPhotos': 'photos',
-  'library.statNoDate': 'without a date',
-  'library.statMaps': 'maps',
   'library.cardIn': 'There is a card in: {name}.',
   'library.cardSave': 'Save photos',
   'library.sectionAria': 'My photos',
