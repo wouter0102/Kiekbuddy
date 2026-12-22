@@ -449,7 +449,35 @@ fn set_autostart(enabled: bool) -> Result<(), WireError> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // XDG autostart entry (~/.config/autostart/nl.kiekbuddy.desktop), the
+        // standard way on Fedora/GNOME/KDE.
+        let config_dir = dirs::config_dir().ok_or_else(|| {
+            WireError::from(CoreError::Other("config directory not found".into()))
+        })?;
+        let autostart_dir = config_dir.join("autostart");
+        let desktop = autostart_dir.join("nl.kiekbuddy.desktop");
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| {
+                WireError::from(CoreError::Other(format!("executable path not found: {e}")))
+            })?;
+            std::fs::create_dir_all(&autostart_dir)
+                .map_err(|e| WireError::from(CoreError::Io(e)))?;
+            let exec = exe
+                .display()
+                .to_string()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            let entry = format!(
+                "[Desktop Entry]\nType=Application\nName=Kiekbuddy\nComment=Photos, safely kept\nExec=\"{exec}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+            );
+            std::fs::write(&desktop, entry).map_err(|e| WireError::from(CoreError::Io(e)))?;
+        } else if desktop.exists() {
+            let _ = std::fs::remove_file(&desktop);
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = enabled;
     }
@@ -516,6 +544,20 @@ struct UpdateInfo {
     current_version: String,
     notes: Option<String>,
     date: Option<String>,
+    /// Whether this build can install the update itself: always on Windows;
+    /// on Linux only the AppImage build can (RPM/deb packages are updated by
+    /// downloading the new package).
+    installable: bool,
+}
+
+/// True when the running build can replace itself: Windows (NSIS per-user) and
+/// Linux AppImages; an RPM/deb install must be updated from a new package.
+fn can_self_update() -> bool {
+    if cfg!(windows) {
+        true
+    } else {
+        std::env::var_os("APPIMAGE").is_some()
+    }
 }
 
 fn updater_error(context: &str, e: impl std::fmt::Display) -> WireError {
@@ -544,6 +586,7 @@ async fn check_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, WireE
         current_version: u.current_version.clone(),
         notes: u.body.clone(),
         date: u.date.map(|d| d.to_string()),
+        installable: can_self_update(),
     }))
 }
 
@@ -557,6 +600,12 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), WireError> {
     let updater = app
         .updater()
         .map_err(|e| updater_error("updater unavailable", e))?;
+    if !can_self_update() {
+        return Err(WireError::from(CoreError::Other(
+            "this Linux package cannot update itself; download the new RPM/deb from the releases page"
+                .to_string(),
+        )));
+    }
     let Some(update) = updater
         .check()
         .await

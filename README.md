@@ -1,6 +1,6 @@
 # Kiekbuddy
 
-A calm Windows app (Dutch and English) for anyone who wants to keep their
+A calm Windows and Linux app (English and Dutch) for anyone who wants to keep their
 photos safe without fighting File Explorer: **SD-card ingest with clear steps,
 a read-only photo library across the PC and external drives, and a photo
 viewer** — built around one promise: nothing is overwritten, nothing is erased
@@ -12,14 +12,14 @@ steps. Settings are protected by an optional PIN for the **beheerder**
 (administrator); questions written down in Help are kept locally for that
 person to read later.
 
-> Status: **v0.1 — working core + desktop shell + UI + cross-compiled Windows exe.**
+> Status: **v0.1 — working core + desktop shell + UI; releases for Windows and Linux.**
 > The Rust core and the Svelte UI are covered by automated tests and were
 > exercised end-to-end in a real browser against the mock backend on Linux.
-> The Windows release executable is cross-compiled from Linux with
-> `cargo-xwin` (portable zip; NSIS installer is built by the Windows CI
-> workflow). Real-hardware behaviour (volume discovery, safe eject, WebView2
-> rendering) still needs verification on a real Windows 11 PC —
-> see `docs/INSTALL_WINDOWS.md`.
+> The release workflow builds a signed Windows NSIS installer (per-user) and
+> Linux packages (`.rpm`, `.deb`, AppImage) on GitHub Actions. Real-hardware
+> behaviour (Windows volume discovery/safe eject/WebView2, Linux drives and
+> udisks eject on Fedora) still needs verification on real machines —
+> see `docs/INSTALL_WINDOWS.md` and `docs/INSTALL_LINUX.md`.
 
 ---
 
@@ -93,6 +93,18 @@ first use.
   every 2 s so a drive or card plugged in after start is noticed without a
   restart (plus **Look again** on Drives). Card photo paths
   supplied by the UI are validated against path traversal before any read.
+- **Linux drives (Fedora and other desktops).** Mounted block-device filesystems
+  come from `/proc/self/mounts`; pseudo filesystems (proc, sysfs, tmpfs,
+  overlay, squashfs, …), snap/loop mounts, `/boot` partitions, container mounts
+  and network shares are skipped (with the reason logged). Identity is the
+  filesystem **UUID** from `/dev/disk/by-uuid` — never the mount point — with a
+  subvolume/mount suffix when one filesystem is mounted several times (e.g.
+  btrfs `root` + `/home`). Labels come from `/dev/disk/by-label` (fallback:
+  mount folder name). Removable USB drives / SD cards are detected through
+  `/sys/class/block/<dev>/…/removable`; cards are volumes with a `DCIM`
+  folder. Safe eject runs `udisksctl unmount` and then a best-effort
+  `udisksctl power-off` on the parent disk (the same thing the file manager
+  does; no root needed; `udisks2` must be installed).
 - **Questions for later.** A user writes a question in Help; it is stored
   locally (SQLite `questions`, no network, no e-mail needed) and appears in the
   PIN-protected settings for the administrator to discuss next time. Marked
@@ -117,8 +129,9 @@ first use.
   capped at 3 GB (LRU prune back to ~85 %, run every 64 new images); the UI
   keeps at most 400 decoded images in memory (LRU).
 - **Autostart** writes/deletes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Kiekbuddy`
-  via `reg` (no admin) whenever the administrator saves settings; on non-Windows it is
-  a no-op.
+  via `reg` (no admin) on Windows, and `~/.config/autostart/nl.kiekbuddy.desktop`
+  (XDG autostart) on Linux, whenever the administrator saves settings; other
+  systems are a no-op.
 
 ---
 
@@ -152,12 +165,13 @@ Kiekbuddy/
 │  │  ├─ indexer, duplicates, copy (journal/resume/undo), wizard, viewer, auth
 │  │  ├─ logging (local troubleshooting log)
 │  │  └─ service (AppService facade), platform (traits), testutil (fixtures)
-│  ├─ kiekbuddy-platform/   fake volumes/clock + image thumbnailer; Windows FFI (volumes, safe eject)
+│  ├─ kiekbuddy-platform/   fake volumes/clock + image thumbnailer; Windows FFI (volumes, safe eject); Linux (mounts, sysfs, udisksctl)
 │  └─ kiekbuddy-desktop/    Tauri 2 shell: async commands, single-instance, icons, config
 ├─ ui/                    Svelte 5 + TypeScript + Vite UI (also runs in a browser with a mock backend)
 ├─ scripts/inventory/     Kiekbuddy-Inventaris.ps1 (read-only PowerShell inventory, run first on the target PC)
 ├─ docs/PLAN.md           consolidated product + engineering plan, research and decisions
-└─ .github/workflows/ci.yml  Linux core tests, UI build, Windows NSIS build
+├─ docs/INSTALL_LINUX.md   Linux install + build notes (Fedora / rpm, AppImage, deb)
+└─ .github/workflows/       ci.yml (tests + compile checks) and release.yml (Windows + Linux release)
 ```
 
 ### Architecture in one line
@@ -203,11 +217,13 @@ administrator PIN to review the PIN gate; setting a PIN in Settings works too
   `--features custom-protocol` and an already-built `ui/dist`
   (`npm run build --prefix ui` first), because Tauri only embeds the frontend
   when that feature is on. The Tauri CLI does both automatically.
-- **Linux dev shell:** needs WebKitGTK 4.1 once:
-  `sudo dnf install webkit2gtk4.1-devel gtk3-devel libsoup3-devel javascriptcoregtk4.1-devel openssl-devel`,
-  then
-  `cd ui && npm run build && cd ../crates/kiekbuddy-desktop && npx @tauri-apps/cli@^2 dev`.
-  On Linux the shell uses `KIEKBUDDY_FAKE_VOLUMES=<registry.json>` or an empty volume list.
+- **Linux (Fedora, real shell):** install the Tauri build dependencies once
+  (see `docs/INSTALL_LINUX.md`), then
+  `cd ui && npm run build && cd ../crates/kiekbuddy-desktop && npx @tauri-apps/cli@^2 build --bundles rpm,appimage`
+  (or `... dev` for development, or `--bundles deb,rpm,appimage` on Debian/Ubuntu).
+  On Linux the shell uses real drives (`/proc/self/mounts` + UUID + udisks);
+  set `KIEKBUDDY_FAKE_VOLUMES=<registry.json>` to use fake volumes instead.
+  The CI workflow builds this on `ubuntu-22.04` and attaches the packages to the Release.
 
 ### First step on the target PC
 
@@ -267,11 +283,11 @@ console errors**:
   map → confirm → conflict (Skip) → copying → done (238 saved, 1 skipped) →
   eject → updated home → Drives → Help → Done today → Settings.
 
-Not yet covered by automated tests: the Windows Tauri build, real volume
-detection and real eject (hardware-dependent), HEIC/RAW thumbnails (the `image`
-crate cannot decode them; they show a placeholder while ingest and viewing the
-original still work — planned: Windows Shell thumbnailer), and a 10k+ library
-on real hardware.
+Not yet covered by automated tests: real-hardware behaviour (Windows and Linux
+volume detection, safe eject, installers on real machines, WebView rendering),
+HEIC/RAW thumbnails (the `image` crate cannot decode them; they show a
+placeholder while ingest and viewing the original still work — planned: Windows
+Shell thumbnailer), and a 10k+ library on real hardware.
 
 ---
 
@@ -331,20 +347,26 @@ the alternatives scan were used as references for behaviour and architecture.
 
 ### For users: download, install, stay up to date
 
-- **Download page:** <https://github.com/wouter0102/Kiekbuddy/releases/latest> —
-  download `Kiekbuddy_<version>_x64-setup.exe` and run it (per-user NSIS
-  installer, English + Dutch, no admin required). Because the installer is
-  unsigned, SmartScreen may warn: **More info → Run anyway**.
+- **Download page:** <https://github.com/wouter0102/Kiekbuddy/releases/latest>
+  - **Windows:** `Kiekbuddy_<version>_x64-setup.exe` — per-user NSIS installer,
+    English + Dutch, no admin required. Unsigned, so SmartScreen may warn:
+    **More info → Run anyway**.
+  - **Fedora / Linux:** `Kiekbuddy-<version>-1.x86_64.rpm`
+    (`sudo dnf install ./Kiekbuddy-<version>-1.x86_64.rpm`), or the
+    `Kiekbuddy_<version>_amd64.AppImage` (`chmod +x` and run it; needs FUSE or
+    `--appimage-extract-and-run` on Fedora). A `.deb` is published too.
 - **Updates in the app:** **Settings → General → Updates** shows the current
   version and a **Check for updates** button. If a newer release exists it
-  offers **Install update**: the signed installer is downloaded, verified
-  against the public key baked into the app, installed in place (per-user) and
-  Kiekbuddy restarts. The library, maps, settings, questions and log in
-  `%LOCALAPPDATA%\Kiekbuddy` are untouched.
+  offers **Install update** on Windows and on the Linux **AppImage**: the signed
+  package is downloaded, verified against the public key baked into the app,
+  installed in place and Kiekbuddy restarts. The library, maps, settings,
+  questions and log (`%LOCALAPPDATA%\Kiekbuddy` on Windows,
+  `~/.local/share/Kiekbuddy` on Linux) are untouched. Linux RPM/deb installs
+  don't self-update (the Updates card says so); install the new RPM/deb.
 - The app reads
   `https://github.com/wouter0102/Kiekbuddy/releases/latest/download/latest.json`
-  (written by the release workflow; points at the installer + `.sig` on the
-  latest GitHub Release).
+  (written by the release workflow; contains signed entries for
+  `windows-x86_64` and `linux-x86_64`).
 
 ### How it is wired
 
@@ -352,14 +374,17 @@ the alternatives scan were used as references for behaviour and architecture.
   `check_update`, `install_update`; `tauri.conf.json` holds
   `bundle.createUpdaterArtifacts: true`, the updater `pubkey`, the endpoint
   above and `windows.installMode: "passive"`; capability `updater:default`.
-- `.github/workflows/release.yml` (tags `v*`): runs tests, builds the UI and the
-  NSIS installer **signed** with `TAURI_SIGNING_PRIVATE_KEY` +
-  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, writes `latest.json`, and publishes a
-  GitHub Release with three assets: the installer, `…-setup.exe.sig` and
-  `latest.json`. It refuses to release when the tag does not match the version
-  in `tauri.conf.json` or when the signature is missing.
-- `.github/workflows/ci.yml`: Linux tests/fmt, UI type-check/build, and a
-  Windows Tauri compile check (`--no-bundle`, no signing key needed).
+- `.github/workflows/release.yml` (tags `v*`): a Windows job (NSIS installer) and
+  a Linux job (deb, rpm, AppImage on `ubuntu-22.04`) both build **signed** with
+  `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; a publish
+  job then runs `.github/scripts/prepare_release.py`, which checks the tag
+  against `Cargo.toml` + `tauri.conf.json`, writes `latest.json` (Windows +
+  `linux-x86_64` AppImage) and `SHA256SUMS.txt`, and creates the GitHub Release
+  with the installer/sig, the `.deb`, `.rpm`, AppImage/sig, `latest.json` and
+  `SHA256SUMS.txt`. It refuses to release when the tag does not match the
+  version or when a signature is missing.
+- `.github/workflows/ci.yml`: Linux tests/fmt, UI type-check/build, plus Tauri
+  compile checks on Windows and Linux (`--no-bundle`, no signing key needed).
 - **Signing keys** (do not lose these — losing the private key means no more
   updates for installed apps): stored outside the repo at
   `~/.tauri/kiekbuddy.key` (+ `kiekbuddy.key.password`) and as GitHub Actions
@@ -375,8 +400,9 @@ the alternatives scan were used as references for behaviour and architecture.
    ```bash
    git tag v0.1.1 && git push origin v0.1.1
    ```
-3. The **Windows release** workflow builds the signed installer + `latest.json`
-   and creates the GitHub Release. Installed apps find it on the next
+3. The **Windows + Linux release** workflow builds the signed Windows
+   installer, Linux packages and `latest.json`, and creates the GitHub Release.
+   Installed apps (Windows and Linux AppImage) find it on the next
    **Check for updates** click.
 
 ## Videos

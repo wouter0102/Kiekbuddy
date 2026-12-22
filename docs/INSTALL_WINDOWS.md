@@ -16,6 +16,8 @@ use. The installer offers both languages (English first).
   `Kiekbuddy_<version>_x64-setup.exe`. Install it per-user; Kiekbuddy keeps
   itself up to date afterwards via **Settings → General → Updates → Check for
   updates** (signed in-app update from the same Release's `latest.json`).
+  Linux packages (Fedora RPM, AppImage, deb) are on the same Release — see
+  `docs/INSTALL_LINUX.md`.
 - **Portable zip** (`Kiekbuddy-portable.zip`): only for testing a local build
   without GitHub (see §2 "Alternative: one-off download via Cloudflare Quick
   Tunnel" and `scripts/dist/publish-download.sh`). The portable copy unpacks to

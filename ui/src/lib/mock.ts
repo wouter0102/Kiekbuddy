@@ -1,3 +1,5 @@
+declare const __APP_VERSION__: string;
+
 // In-browser mock backend. Mirrors the Rust core's behaviour closely enough to
 // click through every screen without Tauri: gallery, viewer, ingest wizard,
 // duplicates, undo, eject, drives and settings.
@@ -280,7 +282,7 @@ export function createMockBackend(): Backend {
   const questions: Question[] = [];
   let nextQuestionId = 1;
   const logLines: string[] = [
-    `${nowIso()} [INFO] --- Kiekbuddy 0.1.0 started (browser mock) ---`,
+    `${nowIso()} [INFO] --- Kiekbuddy ${__APP_VERSION__} started (browser mock) ---`,
     `${nowIso()} [INFO] volumes refreshed: 4 found (3 online), cards: SD-kaart`,
     `${nowIso()} [INFO] index finished for volume fake:B: 21 photos, 0 missing, 0 without date, errors: 0`,
   ];
@@ -738,15 +740,16 @@ export function createMockBackend(): Backend {
       window.open(url, '_blank', 'noopener');
     },
     async app_version() {
-      return '0.1.0';
+      return __APP_VERSION__;
     },
     async check_update() {
       if (!mockUpdateVersion) return null;
       return {
         version: mockUpdateVersion,
-        current_version: '0.1.0',
+        current_version: __APP_VERSION__,
         notes: 'Small improvements and bug fixes.',
         date: nowIso(),
+        installable: true,
       };
     },
     async install_update() {

@@ -160,6 +160,8 @@ export interface UpdateInfo {
   current_version: string;
   notes: string | null;
   date: string | null;
+  /** False for Linux RPM/deb packages (only Windows and Linux AppImage self-update). */
+  installable: boolean;
 }
 
 export interface FolderInfo {

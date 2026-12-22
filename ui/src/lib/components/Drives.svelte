@@ -122,7 +122,7 @@
     <h2>{t('drives.destTitle')}</h2>
     {#if destVol}
       <p style="margin: 0">
-        <strong>{destVol.volume.worker_name ?? destVol.volume.label}</strong> ({destVol.volume.last_letter ?? '?'}:)
+        <strong>{destVol.volume.worker_name ?? destVol.volume.label}</strong>{#if destVol.volume.last_letter} ({destVol.volume.last_letter}:){/if}
         {#if destVol.online}
           <span class="badge success" style="margin-left: 8px">{t('common.connectedLower')}</span>
         {:else}

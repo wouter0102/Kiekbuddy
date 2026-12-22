@@ -506,7 +506,7 @@
           <select class="select" bind:value={locDest}>
             <option value={null}>{t('settings.locChooseDrive')}</option>
             {#each dataDrives as cv (cv.volume.id)}
-              <option value={cv.volume.id}>{volName(cv)} ({cv.volume.last_letter ?? '?'}:){cv.online ? ` · ${t('settings.locFree', { size: formatGB(cv.volume.free_bytes) })}` : ` · ${t('common.notConnectedLower')}`}</option>
+              <option value={cv.volume.id}>{volName(cv)}{#if cv.volume.last_letter} ({cv.volume.last_letter}:){/if}{cv.online ? ` · ${t('settings.locFree', { size: formatGB(cv.volume.free_bytes) })}` : ` · ${t('common.notConnectedLower')}`}</option>
             {/each}
           </select>
           <span class="small muted">{t('settings.locDestNotePrefix')} <code>Foto's\jaar\maand</code> {t('settings.locDestNoteSuffix')}</span>
@@ -517,7 +517,7 @@
             <option value={null}>{t('settings.locAuto')}</option>
             {#each ingestOptions as cv (cv.volume.id)}
               <option value={cv.volume.id}>
-                {volName(cv)} ({cv.volume.last_letter ?? '?'}:){cv.looks_like_card ? ` · ${t('settings.locKindCard')}` : cv.volume.is_removable ? ` · ${t('settings.locKindRemovable')}` : ` · ${t('settings.locKindDrive')}`}
+                {volName(cv)}{#if cv.volume.last_letter} ({cv.volume.last_letter}:){/if}{cv.looks_like_card ? ` · ${t('settings.locKindCard')}` : cv.volume.is_removable ? ` · ${t('settings.locKindRemovable')}` : ` · ${t('settings.locKindDrive')}`}
               </option>
             {/each}
           </select>
@@ -668,13 +668,17 @@
         <div class="callout info" style="margin-bottom: 10px">
           <strong>{t('settings.updateAvailable', { version: updateInfo.version })}</strong>
           {#if updateInfo.notes}<div class="small muted" style="margin-top: 4px">{updateInfo.notes}</div>{/if}
-          <div class="row wrap" style="margin-top: 8px; align-items: center">
-            <button class="btn btn-primary" disabled={updateInstalling} onclick={installUpdate}>
-              {#if updateInstalling}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
-              {updateInstalling ? t('settings.updateInstalling') : t('settings.updateInstall')}
-            </button>
-            {#if updateInstalling}<span class="small muted">{t('settings.updateRestarting')}</span>{/if}
-          </div>
+          {#if updateInfo.installable}
+            <div class="row wrap" style="margin-top: 8px; align-items: center">
+              <button class="btn btn-primary" disabled={updateInstalling} onclick={installUpdate}>
+                {#if updateInstalling}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+                {updateInstalling ? t('settings.updateInstalling') : t('settings.updateInstall')}
+              </button>
+              {#if updateInstalling}<span class="small muted">{t('settings.updateRestarting')}</span>{/if}
+            </div>
+          {:else}
+            <p class="small muted" style="margin: 8px 0 0">{t('settings.updateManual')}</p>
+          {/if}
         </div>
       {:else if updateChecked}
         <p class="callout ok" style="margin-bottom: 10px">{t('settings.updateUpToDate')}</p>

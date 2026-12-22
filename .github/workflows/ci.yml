@@ -56,3 +56,28 @@ jobs:
       - name: Build Tauri app (compile check, no installer bundle)
         working-directory: crates/kiekbuddy-desktop
         run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+
+  linux-tauri:
+    name: Linux Tauri compile check
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Build UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Build Tauri app (compile check, no bundle)
+        working-directory: crates/kiekbuddy-desktop
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle

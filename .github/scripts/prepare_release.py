@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Prepare a Kiekbuddy release: latest.json (Windows + Linux), SHA256SUMS.txt
+and release-notes.md from the downloaded workflow artifacts.
+
+Expects:
+  artifacts/windows/*-setup.exe  (+ .sig)
+  artifacts/linux/*.AppImage     (+ .sig), *.deb, *.rpm
+Writes latest.json, SHA256SUMS.txt and release-notes.md in the current directory.
+"""
+
+import glob
+import hashlib
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+
+def fail(message: str) -> None:
+    print(f"prepare_release: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def find(pattern: str, required: bool = True) -> str | None:
+    files = [f for f in glob.glob(pattern) if os.path.isfile(f)]
+    if not files:
+        if required:
+            fail(f"missing artifact: {pattern}")
+        return None
+    return sorted(files, key=os.path.getmtime)[-1]
+
+
+def sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest().upper()
+
+
+def main() -> None:
+    tag = os.environ.get("GITHUB_REF_NAME", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not tag:
+        fail("GITHUB_REF_NAME is not set")
+    if not repo:
+        fail("GITHUB_REPOSITORY is not set")
+
+    with open("crates/kiekbuddy-desktop/tauri.conf.json", encoding="utf-8") as f:
+        version = json.load(f)["version"]
+    # One version string for Cargo and Tauri: keep them in sync.
+    with open("Cargo.toml", encoding="utf-8") as f:
+        cargo = f.read()
+    if f'version = "{version}"' not in cargo:
+        fail(f"Cargo.toml workspace version does not match tauri.conf.json ({version})")
+    if tag not in (f"v{version}", version):
+        fail(f"Tag {tag} does not match version {version} in tauri.conf.json")
+
+    exe = find("artifacts/windows/*-setup.exe")
+    exe_sig = exe + ".sig"
+    if not os.path.isfile(exe_sig):
+        fail(f"missing Windows updater signature: {exe_sig}")
+
+    appimage = find("artifacts/linux/*.AppImage")
+    appimage_sig = appimage + ".sig"
+    if not os.path.isfile(appimage_sig):
+        fail(f"missing AppImage updater signature: {appimage_sig} (is TAURI_SIGNING_PRIVATE_KEY set?)")
+    deb = find("artifacts/linux/*.deb")
+    rpm = find("artifacts/linux/*.rpm")
+
+    def download_url(path: str) -> str:
+        return f"https://github.com/{repo}/releases/download/{tag}/{os.path.basename(path)}"
+
+    def signature(path: str) -> str:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+
+    latest = {
+        "version": version,
+        "notes": f"Kiekbuddy {tag}",
+        "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "platforms": {
+            "windows-x86_64": {
+                "signature": signature(exe_sig),
+                "url": download_url(exe),
+            },
+            "linux-x86_64": {
+                "signature": signature(appimage_sig),
+                "url": download_url(appimage),
+            },
+        },
+    }
+    with open("latest.json", "w", encoding="utf-8") as f:
+        json.dump(latest, f, indent=2)
+        f.write("\n")
+
+    assets = [exe, exe_sig, deb, rpm, appimage, appimage_sig]
+    lines = [f"{sha256(path)}  {os.path.basename(path)}" for path in assets]
+    with open("SHA256SUMS.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+    notes = [
+        f"Kiekbuddy {tag} — Windows and Linux.",
+        "",
+        "**Windows:** download `Kiekbuddy_" + version + "_x64-setup.exe` and run it.",
+        "Kiekbuddy keeps itself up to date from then on "
+        "(Settings -> General -> Updates -> Check for updates).",
+        "",
+        "**Fedora / Linux:**",
+        f"- Install `{os.path.basename(rpm)}` with `sudo dnf install ./{os.path.basename(rpm)}` (system install).",
+        f"- Or run `{os.path.basename(appimage)}` (AppImage; supports in-app updates via Settings -> General -> Updates).",
+        f"- Also available: `{os.path.basename(deb)}` (Debian/Ubuntu).",
+        "",
+        "`latest.json` contains the signed update manifests for Windows and Linux.",
+        "",
+        "SHA-256:",
+        "",
+        "```",
+        *lines,
+        "```",
+        "",
+        "The Windows installer is unsigned. Windows SmartScreen may warn: choose 'More info' and then 'Run anyway'.",
+    ]
+    with open("release-notes.md", "w", encoding="utf-8") as f:
+        f.write("\n".join(notes) + "\n")
+
+    print(f"release {version}:")
+    for path in assets:
+        print(f"  {os.path.basename(path)}")
+
+
+if __name__ == "__main__":
+    main()

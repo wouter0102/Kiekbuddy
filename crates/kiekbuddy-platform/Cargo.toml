@@ -3,7 +3,7 @@ name = "kiekbuddy-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Platform seams for Kiekbuddy: volumes, eject, thumbnails, activation (Windows + fakes)"
+description = "Platform seams for Kiekbuddy: volumes, eject, thumbnails (Windows + Linux + fakes)"
 
 [dependencies]
 kiekbuddy-core = { path = "../kiekbuddy-core" }
@@ -13,6 +13,9 @@ thiserror.workspace = true
 chrono.workspace = true
 image.workspace = true
 walkdir.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true
