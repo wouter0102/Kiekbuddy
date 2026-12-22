@@ -4,14 +4,30 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      signing_policy:
+        description: "SignPath signing policy for manual runs (tag releases use SIGNPATH_SIGNING_POLICY, default release-signing). Use none to build unsigned, test-signing to test the SignPath setup without a release."
+        required: false
+        default: "none"
+        type: choice
+        options:
+          - none
+          - test-signing
+          - release-signing
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   windows-installer:
-    name: Windows installer (NSIS, signed updater artifact)
+    name: Windows installer (NSIS, SignPath code signing + Tauri updater signature)
     runs-on: windows-latest
+    outputs:
+      code_signed: ${{ steps.signpath.outputs.enabled }}
+    # SignPath Foundation requests need a manual approval per release (two per
+    # release: app exe, then NSIS installer). Allow up to two 2-hour approvals.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -28,15 +44,90 @@ jobs:
         run: |
           npm ci
           npm run build
-      - name: Build Windows installer (NSIS, English + Dutch, signed updater artifacts)
+      - name: Read app version
+        id: version
+        shell: bash
+        run: |
+          version="$(node -p 'require("./crates/kiekbuddy-desktop/tauri.conf.json").version')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "App version: $version"
+      - name: Check optional SignPath code signing configuration
+        id: signpath
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY || 'release-signing' }}
+          SIGNPATH_REQUIRED: ${{ vars.SIGNPATH_REQUIRED }}
+          INPUT_POLICY: ${{ inputs.signing_policy }}
+        run: |
+          set -euo pipefail
+          policy="$SIGNPATH_SIGNING_POLICY"
+          is_release=false
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            is_release=true
+          else
+            policy="${INPUT_POLICY:-none}"
+          fi
+          enabled=false
+          if [[ "$policy" != "none" && -n "$SIGNPATH_API_TOKEN" && -n "$SIGNPATH_ORGANIZATION_ID" && -n "$SIGNPATH_PROJECT_SLUG" ]]; then
+            enabled=true
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          echo "policy=$policy" >> "$GITHUB_OUTPUT"
+          echo "organization-id=$SIGNPATH_ORGANIZATION_ID" >> "$GITHUB_OUTPUT"
+          echo "project-slug=$SIGNPATH_PROJECT_SLUG" >> "$GITHUB_OUTPUT"
+          if [[ "$is_release" == "true" && "$enabled" != "true" ]]; then
+            if [[ -n "$SIGNPATH_API_TOKEN" || -n "$SIGNPATH_ORGANIZATION_ID" || -n "$SIGNPATH_PROJECT_SLUG" ]]; then
+              echo "::error::Incomplete SignPath configuration: set the SIGNPATH_API_TOKEN secret and the SIGNPATH_ORGANIZATION_ID / SIGNPATH_PROJECT_SLUG repository variables. See docs/SIGNPATH.md."
+              exit 1
+            fi
+            if [[ "$SIGNPATH_REQUIRED" == "true" ]]; then
+              echo "::error::SIGNPATH_REQUIRED=true but SignPath is not configured. See docs/SIGNPATH.md."
+              exit 1
+            fi
+            echo "::warning::SignPath signing is not configured yet; building an unsigned Windows installer. See docs/SIGNPATH.md."
+          elif [[ "$enabled" != "true" && "$policy" != "none" ]]; then
+            echo "::warning::SignPath signing skipped: secrets/variables are not configured (policy: $policy)."
+          else
+            echo "SignPath code signing: enabled=$enabled policy=$policy"
+          fi
+      - name: Write Authenticode verification helper
+        shell: pwsh
+        run: |
+          @'
+          param([string]$Path, [string]$Policy)
+          $ErrorActionPreference = "Stop"
+          $sig = Get-AuthenticodeSignature -FilePath $Path
+          $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "none" }
+          Write-Host "${Path}: status $($sig.Status), signer $subject"
+          if (-not $sig.SignerCertificate -or $sig.Status -in @("NotSigned", "HashMismatch", "NotSupportedFileFormat")) {
+            throw "${Path} has no intact Authenticode signature ($($sig.Status))"
+          }
+          if ($Policy -eq "release-signing") {
+            if ($sig.Status -ne "Valid") { throw "${Path}: signature status $($sig.Status), expected Valid" }
+            if ($subject -notmatch 'SignPath Foundation') { throw "${Path}: signed by $subject, expected SignPath Foundation" }
+            if (-not $sig.TimeStamperCertificate) { throw "${Path}: the signature has no timestamp" }
+          }
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\check-authenticode.ps1"
+
+      # ------------------------------------------------------------------
+      # Unsigned fallback (used until SignPath onboarding is complete, or
+      # for manual runs with signing_policy=none)
+      # ------------------------------------------------------------------
+      - name: Build Windows installer (unsigned fallback)
+        if: steps.signpath.outputs.enabled != 'true'
         working-directory: crates/kiekbuddy-desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@^2 build
-      - name: Collect installer + signature
+      - name: Collect unsigned installer + updater signature
+        if: steps.signpath.outputs.enabled != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $candidates = @()
           foreach ($root in @("target", "crates/kiekbuddy-desktop/target")) {
             if (Test-Path $root) {
@@ -50,7 +141,155 @@ jobs:
           New-Item -ItemType Directory -Path dist-windows -Force | Out-Null
           Copy-Item $exe.FullName (Join-Path "dist-windows" $exe.Name)
           Copy-Item $sig (Join-Path "dist-windows" "$($exe.Name).sig")
-          Write-Host "Installer: $($exe.Name)"
+          Write-Host "Installer (unsigned): $($exe.Name)"
+
+      # ------------------------------------------------------------------
+      # SignPath Foundation code signing (free code signing for OSS):
+      #   pass 1: sign the app executable
+      #   pass 2: bundle the NSIS installer around the signed exe, sign it
+      #   then create the Tauri updater signature over the SIGNED installer.
+      # Setup: docs/SIGNPATH.md, README "Code signing policy".
+      # ------------------------------------------------------------------
+      - name: Build Windows app executable (unsigned, for SignPath)
+        if: steps.signpath.outputs.enabled == 'true'
+        working-directory: crates/kiekbuddy-desktop
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+      - name: Stage app executable for SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        id: stage-app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @()
+          foreach ($root in @("target/release", "crates/kiekbuddy-desktop/target/release")) {
+            if (-not (Test-Path $root)) { continue }
+            foreach ($name in @("kiekbuddy-desktop.exe", "Kiekbuddy.exe")) {
+              $p = Join-Path $root $name
+              if (Test-Path $p) { $candidates += Get-Item $p }
+            }
+          }
+          $exe = $candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $exe) { throw "No Kiekbuddy executable found after tauri build --no-bundle" }
+          New-Item -ItemType Directory -Force -Path signpath/app | Out-Null
+          Copy-Item $exe.FullName signpath/app/Kiekbuddy.exe -Force
+          "app_exe_path=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "App executable to sign: $($exe.FullName)"
+      - name: Upload unsigned app executable for SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        id: upload-app-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-app-exe-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: signpath/app/Kiekbuddy.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign app executable with SignPath (approval 1 of 2)
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ steps.signpath.outputs.organization-id }}
+          project-slug: ${{ steps.signpath.outputs.project-slug }}
+          signing-policy-slug: ${{ steps.signpath.outputs.policy }}
+          artifact-configuration-slug: kiekbuddy-app-exe
+          github-artifact-id: ${{ steps.upload-app-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signpath/app-signed
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+      - name: Verify signed app executable and put it in place
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $signed = Get-ChildItem -Path signpath/app-signed -Recurse -File -Filter "Kiekbuddy.exe" | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not return Kiekbuddy.exe" }
+          & "$env:RUNNER_TEMP\check-authenticode.ps1" -Path $signed.FullName -Policy "${{ steps.signpath.outputs.policy }}"
+          Copy-Item $signed.FullName "${{ steps.stage-app.outputs.app_exe_path }}" -Force
+          Write-Host "Signed app executable installed at ${{ steps.stage-app.outputs.app_exe_path }}"
+      - name: Bundle NSIS installer around the signed executable
+        if: steps.signpath.outputs.enabled == 'true'
+        working-directory: crates/kiekbuddy-desktop
+        # Keep the signed executable byte-for-byte; the updater signature is
+        # created over the signed installer below.
+        run: >-
+          npx --yes @tauri-apps/cli@^2 bundle --ci --bundles nsis --no-sign --no-binary-patching
+          --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Stage unsigned NSIS installer for SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @()
+          foreach ($root in @("target/release/bundle/nsis", "crates/kiekbuddy-desktop/target/release/bundle/nsis")) {
+            if (Test-Path $root) {
+              $candidates += Get-ChildItem -Path $root -Filter "*-setup.exe" -File
+            }
+          }
+          $installer = $candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "No NSIS installer found after tauri bundle" }
+          $appExe = "${{ steps.stage-app.outputs.app_exe_path }}"
+          $appExeName = Split-Path -Leaf $appExe
+          $out = Join-Path $env:RUNNER_TEMP "installer-contents"
+          if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+          & 7z e $installer.FullName "-o$out" $appExeName -r -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip could not extract $appExeName from $($installer.Name)" }
+          $insideHash = (Get-FileHash -Algorithm SHA256 (Join-Path $out $appExeName)).Hash
+          $signedHash = (Get-FileHash -Algorithm SHA256 $appExe).Hash
+          if ($insideHash -ne $signedHash) { throw "The installer does not contain the signed app executable" }
+          New-Item -ItemType Directory -Force -Path signpath/installer | Out-Null
+          Copy-Item $installer.FullName "signpath/installer/$($installer.Name)" -Force
+          Write-Host "Installer to sign: $($installer.Name) (contains signed $appExeName)"
+      - name: Upload unsigned NSIS installer for SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        id: upload-installer-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-installer-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: signpath/installer/*-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign NSIS installer with SignPath (approval 2 of 2)
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ steps.signpath.outputs.organization-id }}
+          project-slug: ${{ steps.signpath.outputs.project-slug }}
+          signing-policy-slug: ${{ steps.signpath.outputs.policy }}
+          artifact-configuration-slug: kiekbuddy-installer
+          github-artifact-id: ${{ steps.upload-installer-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signpath/installer-signed
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+      - name: Verify signed NSIS installer and stage it for release
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $signed = Get-ChildItem -Path signpath/installer-signed -Recurse -File -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not return a signed installer" }
+          & "$env:RUNNER_TEMP\check-authenticode.ps1" -Path $signed.FullName -Policy "${{ steps.signpath.outputs.policy }}"
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Copy-Item $signed.FullName "dist-windows/$($signed.Name)" -Force
+          Write-Host "Signed installer: $($signed.Name)"
+      - name: Create Tauri updater signature over the signed installer
+        if: steps.signpath.outputs.enabled == 'true'
+        working-directory: crates/kiekbuddy-desktop
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem "../../dist-windows" -Filter "*-setup.exe" -File | Select-Object -First 1
+          if (-not $installer) { throw "No signed installer found in dist-windows" }
+          npx --yes @tauri-apps/cli@^2 signer sign --app-version "${{ steps.version.outputs.version }}" $installer.FullName
+          if ($LASTEXITCODE -ne 0) { throw "tauri signer sign failed" }
+          if (-not (Test-Path "$($installer.FullName).sig")) { throw "Tauri updater signature was not created" }
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -123,6 +362,8 @@ jobs:
           name: linux-bundle
           path: artifacts/linux
       - name: Build latest.json, checksums and release notes
+        env:
+          WINDOWS_CODE_SIGNED: ${{ needs.windows-installer.outputs.code_signed }}
         run: python3 .github/scripts/prepare_release.py
       - name: Publish GitHub Release
         env:

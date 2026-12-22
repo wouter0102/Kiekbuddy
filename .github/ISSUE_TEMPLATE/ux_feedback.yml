@@ -1,0 +1,37 @@
+name: UX feedback
+description: Share what happened when a real person tried to use Kiekbuddy.
+title: "[UX]: "
+labels:
+  - ux-feedback
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: What was the person trying to do?
+      placeholder: Find a photo from a specific birthday / import photos from a card...
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened / where did they get stuck or hesitate?
+      description: Include exact words or screens that confused them if you can.
+    validations:
+      required: true
+  - type: input
+    id: who
+    attributes:
+      label: Who tested it? (optional, don't share personal details)
+      placeholder: "e.g. older parent, non-technical colleague, me"
+  - type: input
+    id: device
+    attributes:
+      label: Device / OS / language
+      placeholder: "Windows 11, English / Linux, Dutch"
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I removed personal data/photos from anything I attached
+          required: true

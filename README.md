@@ -12,14 +12,42 @@ steps. Settings are protected by an optional PIN for the **beheerder**
 (administrator); questions written down in Help are kept locally for that
 person to read later.
 
-> Status: **v0.1 — working core + desktop shell + UI; releases for Windows and Linux.**
+[Download latest release](https://github.com/wouter0102/Kiekbuddy/releases/latest) ·
+[Contributing](CONTRIBUTING.md) · [Accessibility](docs/ACCESSIBILITY.md) ·
+[Code signing policy](#code-signing-policy) · [Privacy](PRIVACY.md) ·
+[SignPath setup](docs/SIGNPATH.md)
+
+> Status: **early beta (v0.1.x) — working core + desktop shell + UI; releases for Windows and Linux.**
 > The Rust core and the Svelte UI are covered by automated tests and were
 > exercised end-to-end in a real browser against the mock backend on Linux.
-> The release workflow builds a signed Windows NSIS installer (per-user) and
-> Linux packages (`.rpm`, `.deb`, AppImage) on GitHub Actions. Real-hardware
-> behaviour (Windows volume discovery/safe eject/WebView2, Linux drives and
-> udisks eject on Fedora) still needs verification on real machines —
-> see `docs/INSTALL_WINDOWS.md` and `docs/INSTALL_LINUX.md`.
+> The release workflow builds a per-user Windows NSIS installer and Linux
+> packages (`.rpm`, `.deb`, AppImage) on GitHub Actions. Windows installer
+> Authenticode signing is set up via SignPath Foundation (free OSS signing);
+> Tauri updater signatures (`.sig` / `latest.json`) are always generated.
+> Real-hardware behaviour (Windows volume discovery/safe eject/WebView2, Linux
+> drives and `udisks` eject on Fedora) still needs verification on real
+> machines — see `docs/INSTALL_WINDOWS.md` and `docs/INSTALL_LINUX.md`.
+
+## Code signing policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Windows release installers are Authenticode-signed by SignPath Foundation once
+the project is onboarded. Each release has two SignPath approvals: the app
+executable (`Kiekbuddy.exe`) and then the NSIS installer built around it.
+Tauri's updater signature (`latest.json` + `.sig`) is generated over the final
+signed installer and is separate from Windows Authenticode.
+
+- **Committers and reviewers:** [repository owner (@wouter0102)](https://github.com/wouter0102)
+- **Approvers:** [repository owner (@wouter0102)](https://github.com/wouter0102)
+- **Privacy policy:** [PRIVACY.md](PRIVACY.md)
+- **SignPath setup and release flow:** [docs/SIGNPATH.md](docs/SIGNPATH.md)
+- **Code of conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- Maintainers use multi-factor authentication for GitHub and SignPath.
+
+The signing configuration lives in
+[`.github/workflows/release.yml`](.github/workflows/release.yml) and
+[`signing/signpath/`](signing/signpath/).
 
 ---
 
@@ -354,16 +382,18 @@ the alternatives scan were used as references for behaviour and architecture.
 
 | | |
 |---|---|
-| ![Home](docs/screenshots/home.png) My photos — library-first home with card strip (208 photos incl. 2 videos) | ![Viewer with GPS info](docs/screenshots/viewer-info-gps.png) Viewer + Info (location from EXIF) |
+| ![Home](docs/screenshots/home.png) My photos — library-first home with date/folder browsing and card strip | ![Find by date](docs/screenshots/library-date-picker.png) Find by date — year then month with photo counts |
+| ![Folders](docs/screenshots/library-folders.png) Browse folders — indexed drives with cached previews when offline | ![Folder photos](docs/screenshots/library-folder-photos.png) Browse folders — breadcrumb, counts and photos in a folder |
+| ![Viewer with GPS info](docs/screenshots/viewer-info-gps.png) Viewer + Info (format, size, preview status, location from EXIF) | ![Video](docs/screenshots/viewer-video.png) Viewer — playing a video |
 | ![Card](docs/screenshots/wizard-card.png) Wizard — 242 photos on the card | ![Choose](docs/screenshots/wizard-choose.png) Wizard — virtualised pick grid |
 | ![Map step](docs/screenshots/wizard-map.png) Do you want to put these photos in a map? | ![Existing map](docs/screenshots/wizard-map-existing.png) Choose an existing map |
 | ![Locations](docs/screenshots/settings-locaties.png) Settings — Locations (3 steps; whole drive or chosen folders) | ![Folder browser](docs/screenshots/settings-locations-tree.png) Settings — folder browser tree (Foto's › 2024) |
 | ![Locations done](docs/screenshots/settings-locaties-after.png) Locations saved and counted with scope + progress | |
-| ![Video](docs/screenshots/viewer-video.png) Viewer — playing a video | ![Questions](docs/screenshots/settings-questions.png) Settings — questions from users |
-| ![Log](docs/screenshots/settings-log.png) Settings — log | ![Help](docs/screenshots/help-question.png) Help — question + email |
+| ![Questions](docs/screenshots/settings-questions.png) Settings — questions from users | ![Log](docs/screenshots/settings-log.png) Settings — log |
+| ![Help](docs/screenshots/help-question.png) Help — question + email | ![Updates](docs/screenshots/settings-updates.png) Settings — Updates |
 | ![Source picker](docs/screenshots/wizard-source.png) Choose the source (per import) | ![Confirm](docs/screenshots/wizard-confirm.png) Just checking |
 | ![Done](docs/screenshots/wizard-done.png) Done | ![Drives](docs/screenshots/drives.png) Drives |
-| ![Updates](docs/screenshots/settings-updates.png) Settings — Updates (version, Check for updates, Install update) | ![Dutch UI](docs/screenshots/wizard-source-nl.png) Dutch UI preview (`?lang=nl`) — wizard source picker |
+| ![Dutch UI](docs/screenshots/wizard-source-nl.png) Dutch UI preview (`?lang=nl`) — wizard source picker | |
 
 
 ## Downloading & updates
@@ -372,12 +402,16 @@ the alternatives scan were used as references for behaviour and architecture.
 
 - **Download page:** <https://github.com/wouter0102/Kiekbuddy/releases/latest>
   - **Windows:** `Kiekbuddy_<version>_x64-setup.exe` — per-user NSIS installer,
-    English + Dutch, no admin required. Unsigned, so SmartScreen may warn:
+    English + Dutch, no admin required. Signed via SignPath Foundation once
+    onboarding is complete; until then SmartScreen may warn:
     **More info → Run anyway**.
   - **Fedora / Linux:** `Kiekbuddy-<version>-1.x86_64.rpm`
     (`sudo dnf install ./Kiekbuddy-<version>-1.x86_64.rpm`), or the
     `Kiekbuddy_<version>_amd64.AppImage` (`chmod +x` and run it; needs FUSE or
     `--appimage-extract-and-run` on Fedora). A `.deb` is published too.
+- **Code signing:** releases are signed via SignPath Foundation where configured
+  (see [Code signing policy](#code-signing-policy)); SmartScreen reputation may
+  still take time to build for new releases.
 - **Updates in the app:** **Settings → General → Updates** shows the current
   version and a **Check for updates** button. If a newer release exists it
   offers **Install update** on Windows and on the Linux **AppImage**: the signed
@@ -397,15 +431,27 @@ the alternatives scan were used as references for behaviour and architecture.
   `check_update`, `install_update`; `tauri.conf.json` holds
   `bundle.createUpdaterArtifacts: true`, the updater `pubkey`, the endpoint
   above and `windows.installMode: "passive"`; capability `updater:default`.
-- `.github/workflows/release.yml` (tags `v*`): a Windows job (NSIS installer) and
-  a Linux job (deb, rpm, AppImage on `ubuntu-22.04`) both build **signed** with
-  `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; a publish
-  job then runs `.github/scripts/prepare_release.py`, which checks the tag
-  against `Cargo.toml` + `tauri.conf.json`, writes `latest.json` (Windows +
-  `linux-x86_64` AppImage) and `SHA256SUMS.txt`, and creates the GitHub Release
-  with the installer/sig, the `.deb`, `.rpm`, AppImage/sig, `latest.json` and
-  `SHA256SUMS.txt`. It refuses to release when the tag does not match the
-  version or when a signature is missing.
+- `.github/workflows/release.yml` (tags `v*`): a Windows job builds the NSIS
+  installer and a Linux job builds deb/rpm/AppImage (`ubuntu-22.04`). Both sign
+  updater artifacts with `TAURI_SIGNING_PRIVATE_KEY` +
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. When SignPath is configured (see
+  [docs/SIGNPATH.md](docs/SIGNPATH.md)), the Windows job additionally:
+  1. builds `Kiekbuddy.exe` unsigned and submits it to SignPath
+     (`kiekbuddy-app-exe`), waits for manual approval, and verifies the
+     Authenticode signature;
+  2. puts the signed exe back, bundles the NSIS installer around it with
+     `--no-binary-patching`, submits the installer to SignPath
+     (`kiekbuddy-installer`), waits for manual approval, and verifies it;
+  3. runs `tauri signer sign --app-version <version>` over the **signed**
+     installer to produce the updater `.sig`.
+  If SignPath is not configured yet, tag releases build an unsigned installer
+  with a warning (unless `SIGNPATH_REQUIRED=true`). A publish job then runs
+  `.github/scripts/prepare_release.py`, which checks the tag against
+  `Cargo.toml` + `tauri.conf.json`, writes `latest.json` (Windows +
+  `linux-x86_64` AppImage), `SHA256SUMS.txt` and release notes (including the
+  code signing/privacy policy links), and creates the GitHub Release. It refuses
+  to release when the tag does not match the version or when a signature is
+  missing.
 - `.github/workflows/ci.yml`: Linux tests/fmt, UI type-check/build, plus Tauri
   compile checks on Windows and Linux (`--no-bundle`, no signing key needed).
 - **Signing keys** (do not lose these — losing the private key means no more
@@ -423,9 +469,11 @@ the alternatives scan were used as references for behaviour and architecture.
    ```bash
    git tag v0.1.1 && git push origin v0.1.1
    ```
-3. The **Windows + Linux release** workflow builds the signed Windows
-   installer, Linux packages and `latest.json`, and creates the GitHub Release.
-   Installed apps (Windows and Linux AppImage) find it on the next
+3. The **Windows + Linux release** workflow builds the Windows installer, Linux
+   packages and `latest.json`, and creates the GitHub Release. When SignPath is
+   configured, approve the two SignPath requests (app exe, then NSIS installer)
+   in the SignPath dashboard; the workflow then signs the updater artifact and
+   publishes. Installed apps (Windows and Linux AppImage) find it on the next
    **Check for updates** click.
 
 ## Videos

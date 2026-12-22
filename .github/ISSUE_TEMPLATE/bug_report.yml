@@ -1,0 +1,77 @@
+name: Bug report
+description: Something didn't work, crashed, or behaved unexpectedly.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Kiekbuddy! Please remove personal names, file paths and photos from screenshots/logs before posting.
+        Security problems: do **not** post here — use https://github.com/wouter0102/Kiekbuddy/security/advisories/new.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: I inserted my SD card and clicked Save photos...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Kiekbuddy
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kiekbuddy version
+      description: Settings → General → Updates shows the version.
+      placeholder: "0.1.8"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 24H2 / Fedora 42 / Ubuntu 24.04"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install Kiekbuddy?
+      options:
+        - Windows NSIS installer (.exe)
+        - Linux AppImage
+        - Linux .rpm
+        - Linux .deb
+        - Built from source
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: drives
+    attributes:
+      label: Drives / photos involved (optional)
+      description: For import/drive issues, mention the drive type, filesystem and whether it is internal/USB/SD. For file issues, mention format (e.g. RAW CR2, HEIC, MOV codec) — don't attach private photos.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log excerpt (optional)
+      description: Settings → Log shows the local log file path and last lines. Redact personal paths/names.
+      render: text
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked the latest release and searched existing issues
+          required: true
+        - label: I removed personal data/photos from anything I attached
+          required: true

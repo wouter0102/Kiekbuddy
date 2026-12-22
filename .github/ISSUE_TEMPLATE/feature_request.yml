@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest an improvement for Kiekbuddy.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the situation for the person using Kiekbuddy, not just the implementation.
+      placeholder: When my mother looks for photos from a trip, she...
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: What would you like Kiekbuddy to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered (optional)
+  - type: dropdown
+    id: audience
+    attributes:
+      label: Who benefits most?
+      options:
+        - Non-technical / older end users
+        - The administrator (beheerder)
+        - Both
+        - Developers / contributors
+    validations:
+      required: true
+  - type: textarea
+    id: accessibility
+    attributes:
+      label: Accessibility / calm-UX notes (optional)
+      description: Keyboard use, screen readers, zoom/contrast, fewer steps, shorter text?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be willing to test this
+        - label: I would be willing to help implement or document this

@@ -5,3 +5,6 @@
 *.log
 .DS_Store
 dist-download/
+
+__pycache__/
+*.pyc

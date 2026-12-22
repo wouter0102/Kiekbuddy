@@ -101,6 +101,18 @@ def main() -> None:
     with open("SHA256SUMS.txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
+    code_signed = os.environ.get("WINDOWS_CODE_SIGNED") == "true"
+    if code_signed:
+        signing_note = (
+            "The Windows installer is code-signed (Authenticode) via SignPath.io; "
+            "certificate by SignPath Foundation. SmartScreen reputation can still "
+            "take time for new releases."
+        )
+    else:
+        signing_note = (
+            "The Windows installer is currently unsigned. Windows SmartScreen may "
+            "warn: choose 'More info' and then 'Run anyway'."
+        )
     notes = [
         f"Kiekbuddy {tag} — Windows and Linux.",
         "",
@@ -121,7 +133,11 @@ def main() -> None:
         *lines,
         "```",
         "",
-        "The Windows installer is unsigned. Windows SmartScreen may warn: choose 'More info' and then 'Run anyway'.",
+        signing_note,
+        "",
+        "**Code signing policy & privacy:**",
+        f"- https://github.com/{repo}#code-signing-policy",
+        f"- https://github.com/{repo}/blob/main/PRIVACY.md",
     ]
     with open("release-notes.md", "w", encoding="utf-8") as f:
         f.write("\n".join(notes) + "\n")

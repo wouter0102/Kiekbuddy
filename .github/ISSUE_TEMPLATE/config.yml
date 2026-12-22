@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions, ideas and show-and-tell
+    url: https://github.com/wouter0102/Kiekbuddy/discussions
+    about: Ask a question or discuss Kiekbuddy with the community.
+  - name: Report a security vulnerability (private)
+    url: https://github.com/wouter0102/Kiekbuddy/security/advisories/new
+    about: Please report security issues privately instead of opening a public issue.
+  - name: Signing and release setup
+    url: https://github.com/wouter0102/Kiekbuddy/blob/main/docs/SIGNPATH.md
+    about: Details about SignPath code signing and release verification.
