@@ -81,6 +81,7 @@ export async function getBackend(): Promise<Backend> {
       log_path: () => call('log_path'),
       set_autostart: (enabled: boolean) => call('set_autostart', { enabled }),
       open_external: (url: string) => call('open_external', { url }),
+      open_photo_external: (photo_id: number) => call('open_photo_external', { photo_id }),
       app_version: () => call('app_version'),
       check_update: () => call('check_update'),
       install_update: () => call('install_update'),

@@ -281,6 +281,8 @@ export interface LibraryOverview {
   active_plan: ActivePlan | null;
   drives: Drive[];
   years: [number, number][];
+  /** `[year, month, count]` for months with photos. */
+  months: [number, number, number][];
   unknown_date_count: number;
   open_questions: number;
 }
@@ -366,6 +368,7 @@ export interface Backend {
   log_path(): Promise<string | null>;
   set_autostart(enabled: boolean): Promise<void>;
   open_external(url: string): Promise<void>;
+  open_photo_external(photo_id: number): Promise<void>;
   app_version(): Promise<string>;
   check_update(): Promise<UpdateInfo | null>;
   install_update(): Promise<void>;

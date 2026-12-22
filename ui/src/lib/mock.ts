@@ -404,7 +404,20 @@ export function createMockBackend(): Backend {
     async app_overview(): Promise<LibraryOverview> {
       refreshAlbumCounts();
       const yearsMap = new Map<number, number>();
-      for (const p of photos) if (p.photo.taken_year != null) yearsMap.set(p.photo.taken_year, (yearsMap.get(p.photo.taken_year) ?? 0) + 1);
+      const monthsMap = new Map<string, number>();
+      for (const p of photos) {
+        if (p.photo.taken_year != null) yearsMap.set(p.photo.taken_year, (yearsMap.get(p.photo.taken_year) ?? 0) + 1);
+        if (p.photo.taken_year != null && p.photo.taken_month != null) {
+          const key = `${p.photo.taken_year}-${p.photo.taken_month}`;
+          monthsMap.set(key, (monthsMap.get(key) ?? 0) + 1);
+        }
+      }
+      const months: [number, number, number][] = [...monthsMap.entries()]
+        .map(([key, count]) => {
+          const [y, m] = key.split('-').map(Number);
+          return [y, m, count] as [number, number, number];
+        })
+        .sort((a, b) => b[0] - a[0] || b[1] - a[1]);
       return {
         total_photos: photos.length,
         open_questions: questions.filter((q) => !q.resolved_at).length,
@@ -413,6 +426,7 @@ export function createMockBackend(): Backend {
         active_plan: activePlan,
         drives,
         years: [...yearsMap.entries()].sort((a, b) => b[0] - a[0]),
+        months,
         unknown_date_count: photos.filter((p) => p.photo.taken_year == null).length,
       };
     },
@@ -764,6 +778,12 @@ export function createMockBackend(): Backend {
         return;
       }
       window.open(url, '_blank', 'noopener');
+    },
+    async open_photo_external(photo_id) {
+      const item = photos.find((p) => p.photo.id === photo_id);
+      if (!item) throw new ApiError('photo not found', 'not_found');
+      if (!item.volume_online) throw new ApiError(`Connect ${item.volume_name}.`, 'drive_missing');
+      logLine('INFO', `open original externally: ${item.photo.filename}`);
     },
     async app_version() {
       return __APP_VERSION__;

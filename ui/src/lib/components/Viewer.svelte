@@ -86,6 +86,28 @@
     return t('viewer.photoError');
   }
 
+  /** Convert an image/video data URL to a Blob without fetch() (works under CSP). */
+  function dataUrlToBlob(dataUrl: string): Blob {
+    const comma = dataUrl.indexOf(',');
+    const meta = comma >= 0 ? dataUrl.slice(0, comma) : '';
+    const mime = /^data:([^;,]+)/.exec(meta)?.[1] ?? 'application/octet-stream';
+    const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
+  async function openExternal() {
+    const p = cur?.photo;
+    if (!p) return;
+    try {
+      await backend.open_photo_external(p.id);
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    }
+  }
+
   // Load the preview whenever the current photo changes; preload neighbours.
   $effect(() => {
     const item = cur;
@@ -112,9 +134,9 @@
       }
       loadingImage = true;
       getPhotoImage(backend, item.photo.id, 'original')
-        .then(async (dataUrl) => {
-          const blob = await (await fetch(dataUrl)).blob();
+        .then((dataUrl) => {
           if (token !== preloadToken) return;
+          const blob = dataUrlToBlob(dataUrl);
           const url = URL.createObjectURL(blob);
           lastVideoUrl = url;
           videoUrl = url;
@@ -457,8 +479,11 @@
     <div class="viewer-image-wrap" class:zoomed>
       {#if loadError}
         <div class="viewer-message">
-          <div style="font-size:46px" aria-hidden="true">📷</div>
+          <div style="font-size:46px" aria-hidden="true">{isVideo ? '🎬' : '📷'}</div>
           <p>{loadError}</p>
+          {#if cur && cur.volume_online}
+            <button class="vbtn" onclick={openExternal}>{t('viewer.openExternal')}</button>
+          {/if}
         </div>
       {:else if isVideo && cur}
         {#if videoUrl && videoFor === cur.photo.id}
@@ -469,6 +494,12 @@
             playsinline
             preload="metadata"
             aria-label={t('viewer.videoAria', { date: cur.photo.taken_local ? formatDate(cur.photo.taken_local) : t('viewer.unknownDateLower') })}
+            onerror={() => {
+              if (cur && isVideo && videoFor === cur.photo.id) {
+                loadError = t('viewer.videoPlayError');
+                loadingImage = false;
+              }
+            }}
           ></video>
         {:else}
           <div class="viewer-message">

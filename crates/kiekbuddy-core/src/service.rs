@@ -111,6 +111,8 @@ pub struct LibraryOverview {
     pub active_plan: Option<ActivePlan>,
     pub drives: Vec<Drive>,
     pub years: Vec<(i32, i64)>,
+    /// `(year, month, count)` for months that contain photos (date picker).
+    pub months: Vec<(i32, u32, i64)>,
     pub unknown_date_count: i64,
     /// Questions from users that the administrator has not handled yet.
     pub open_questions: i64,
@@ -692,6 +694,18 @@ impl AppService {
         self.store.get_photo(photo_id)
     }
 
+    /// Absolute path of a library photo's original file, when the drive is
+    /// online. Used to hand an unsupported format to another app.
+    pub fn photo_file_path(&self, photo_id: i64) -> CoreResult<PathBuf> {
+        let photo = self
+            .store
+            .get_photo(photo_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("foto {photo_id}")))?;
+        self.original_path(&photo)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))
+    }
+
     /// Ordered photo ids for a viewer context (same ordering as the library).
     pub fn viewer_context(&self, filter: &PhotoFilter, limit: i64) -> CoreResult<Vec<i64>> {
         let mut f = filter.clone();
@@ -706,6 +720,7 @@ impl AppService {
         let active_plan = self.store.active_plan()?;
         let drives = self.store.list_drives()?;
         let years = self.store.photo_years()?;
+        let months = self.store.photo_months()?;
         let unknown_date_count = self.store.count_unknown_date_photos()?;
         let open_questions = self.store.open_question_count()?;
         Ok(LibraryOverview {
@@ -715,6 +730,7 @@ impl AppService {
             active_plan,
             drives,
             years,
+            months,
             unknown_date_count,
             open_questions,
         })

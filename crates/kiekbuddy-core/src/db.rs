@@ -797,6 +797,23 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Distinct (year, month) pairs with photo counts — for the date picker.
+    pub fn photo_months(&self) -> CoreResult<Vec<(i32, u32, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT taken_year, taken_month, COUNT(*) FROM photos
+             WHERE missing = 0 AND taken_year IS NOT NULL AND taken_month IS NOT NULL
+             GROUP BY taken_year, taken_month ORDER BY taken_year DESC, taken_month DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i32>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Photo counts per volume id (non-missing).
     pub fn photo_counts_by_volume(&self) -> CoreResult<Vec<(String, i64, u64)>> {
         let mut stmt = self.conn.prepare(

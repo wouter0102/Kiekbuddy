@@ -590,6 +590,32 @@ fn log_path() -> Option<String> {
     kiekbuddy_core::logging::log_path().map(|p| p.to_string_lossy().to_string())
 }
 
+/// Open a library photo or video in the system's default app. Used as a
+/// fallback for formats the webview cannot display (e.g. HEVC/ProRes .mov,
+/// RAW without preview, HEIC). Only files already in the index are allowed.
+#[tauri::command(rename_all = "snake_case")]
+async fn open_photo_external(state: State<'_, Shared>, photo_id: i64) -> Result<(), WireError> {
+    let path = run_blocking(&state, move |s| s.photo_file_path(photo_id)).await?;
+    open_path_with_default_app(&path)
+}
+
+fn open_path_with_default_app(path: &std::path::Path) -> Result<(), WireError> {
+    #[cfg(target_os = "windows")]
+    let spawned = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("")
+        .arg(path)
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(path).spawn();
+    spawned
+        .map(|_| ())
+        .map_err(|e| WireError::from(CoreError::Other(format!("could not open file: {e}"))))
+}
+
 // ---------------------------------------------------------------------------
 // External links (map viewer)
 // ---------------------------------------------------------------------------
@@ -817,6 +843,7 @@ fn main() {
             log_tail,
             log_path,
             open_external,
+            open_photo_external,
             app_version,
             check_update,
             install_update,

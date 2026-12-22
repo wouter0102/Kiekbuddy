@@ -40,6 +40,16 @@ export function formatMonth(year: number, month: number): string {
   return `${months()[month - 1] ?? month} ${year}`;
 }
 
+const MONTHS_SHORT: Record<'nl' | 'en', string[]> = {
+  nl: ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'],
+  en: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+};
+
+/** Short month label for the date picker: "jul" (nl) / "Jul" (en). */
+export function formatMonthShort(month: number): string {
+  return MONTHS_SHORT[getLocale()][month - 1] ?? String(month);
+}
+
 /** Short date for captions: "14 jul 2026" / "14 Jul 2026" */
 export function formatDateShort(iso: string | null | undefined): string {
   if (!iso) return '';
