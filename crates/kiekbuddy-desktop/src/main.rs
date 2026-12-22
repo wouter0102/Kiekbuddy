@@ -12,7 +12,7 @@ use kiekbuddy_core::error::WireError;
 use kiekbuddy_core::indexer::ScanStats;
 use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
-use kiekbuddy_core::service::{CardScan, IngestPlan, JobView, LibraryOverview};
+use kiekbuddy_core::service::{CardScan, ImagePlan, IngestPlan, JobView, LibraryOverview};
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
 use tauri::{Emitter, Manager, State};
@@ -155,14 +155,76 @@ async fn browse_folders(
     .await
 }
 
+struct ImageResult {
+    data_url: String,
+    /// `(photo_id, thumb_state, wrote_cache)` when a cached image was generated.
+    state: Option<(i64, &'static str, bool)>,
+}
+
+/// Read/decode/encode an image plan on the blocking pool. The service lock is
+/// not held here, so several thumbnails/previews can be generated in parallel.
+async fn resolve_image_plan(plan: ImagePlan) -> Result<ImageResult, WireError> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<ImageResult, WireError> {
+        match plan {
+            ImagePlan::Read { path, mime } => {
+                let bytes = std::fs::read(&path).map_err(CoreError::Io)?;
+                Ok(ImageResult {
+                    data_url: data_url(bytes, mime),
+                    state: None,
+                })
+            }
+            ImagePlan::Generate(gen) => {
+                let (result, state, wrote) = kiekbuddy_core::service::run_image_generation(&gen);
+                let bytes = result?;
+                Ok(ImageResult {
+                    data_url: data_url(bytes, "image/jpeg"),
+                    state: gen.photo_id.map(|id| (id, state, wrote)),
+                })
+            }
+        }
+    })
+    .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+}
+
+fn plan_on_pool<F>(
+    state: &State<'_, Shared>,
+    f: F,
+) -> impl std::future::Future<Output = Result<ImagePlan, WireError>>
+where
+    F: FnOnce(&AppService) -> CoreResult<ImagePlan> + Send + 'static,
+{
+    let shared = state.inner().clone();
+    async move {
+        tauri::async_runtime::spawn_blocking(move || -> Result<ImagePlan, WireError> {
+            let guard = shared
+                .lock()
+                .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+            f(&guard.svc).map_err(WireError::from)
+        })
+        .await
+        .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 async fn photo_image(
     state: State<'_, Shared>,
     photo_id: i64,
     tier: String,
 ) -> Result<String, WireError> {
-    let (bytes, mime) = run_blocking(&state, move |s| s.image_bytes(photo_id, &tier)).await?;
-    Ok(data_url(bytes, &mime))
+    let plan = plan_on_pool(&state, move |s| s.plan_image(photo_id, &tier)).await?;
+    let resolved = resolve_image_plan(plan).await?;
+    if let Some((id, thumb_state, wrote)) = resolved.state {
+        let shared = state.inner().clone();
+        // Cache bookkeeping is best effort and must not delay the image.
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(guard) = shared.lock() {
+                guard.svc.record_image_result(id, thumb_state, wrote);
+            }
+        });
+    }
+    Ok(resolved.data_url)
 }
 
 /// 320 px JPEG thumbnail (data URL) of a photo on an inserted card.
@@ -172,11 +234,11 @@ async fn card_thumb(
     volume_id: String,
     rel_path: String,
 ) -> Result<String, WireError> {
-    let bytes = run_blocking(&state, move |s| {
-        s.card_thumbnail_bytes(&volume_id, &rel_path, kiekbuddy_core::service::THUMB_SIZE)
+    let plan = plan_on_pool(&state, move |s| {
+        s.plan_card_thumb(&volume_id, &rel_path, kiekbuddy_core::service::THUMB_SIZE)
     })
     .await?;
-    Ok(data_url(bytes, "image/jpeg"))
+    Ok(resolve_image_plan(plan).await?.data_url)
 }
 
 #[tauri::command(rename_all = "snake_case")]

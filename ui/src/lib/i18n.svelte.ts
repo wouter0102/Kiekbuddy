@@ -128,6 +128,15 @@ export const nl = {
   'viewer.openMap': 'Bekijk op de kaart',
   'viewer.noLocation': 'Geen locatie',
   'viewer.counter': '{pos} van {total}',
+  'viewer.closeTitle': 'Sluiten (Esc)',
+  'viewer.file': 'Bestand',
+  'viewer.format': 'Formaat',
+  'viewer.size': 'Grootte',
+  'viewer.preview': 'Voorbeeld',
+  'viewer.previewAvailable': 'Beschikbaar',
+  'viewer.previewUnavailable': 'Niet beschikbaar',
+  'viewer.rawNoPreview': 'Geen voorbeeld beschikbaar voor dit RAW-bestand. Kiekbuddy heeft het bestand geïndexeerd, maar er is geen leesbaar ingebed voorbeeld in gevonden.',
+  'viewer.heicNoPreview': 'Geen voorbeeld beschikbaar voor HEIC/HEIF-bestanden. Kiekbuddy heeft het bestand geïndexeerd, maar kan dit formaat nog niet weergeven.',
 
   // ---- ingest wizard --------------------------------------------------------------
   'wizard.aria': "Foto's van de kaart halen",
@@ -558,6 +567,15 @@ export const en: Record<MessageKey, string> = {
   'viewer.openMap': 'View on the map',
   'viewer.noLocation': 'No location',
   'viewer.counter': '{pos} of {total}',
+  'viewer.closeTitle': 'Close (Esc)',
+  'viewer.file': 'File',
+  'viewer.format': 'Format',
+  'viewer.size': 'Size',
+  'viewer.preview': 'Preview',
+  'viewer.previewAvailable': 'Available',
+  'viewer.previewUnavailable': 'Not available',
+  'viewer.rawNoPreview': 'No preview is available for this RAW file. Kiekbuddy indexed the file, but could not find a readable embedded preview.',
+  'viewer.heicNoPreview': 'No preview is available for HEIC/HEIF files. Kiekbuddy indexed the file, but cannot display this format yet.',
 
   // ---- ingest wizard --------------------------------------------------------------
   'wizard.aria': 'Get photos off the card',

@@ -290,7 +290,7 @@
               {#each g.entries as { item, index } (item.photo.id)}
                 <button class="photo-tile" onclick={() => openItem(index)} aria-label={t('library.tileOpenAria', { filename: item.photo.filename, date: item.photo.taken_local ? `, ${formatDate(item.photo.taken_local)}` : '' })}>
                   <div class="photo-thumb">
-                    <PhotoThumb {backend} photoId={item.photo.id} tier="thumb" alt={item.photo.filename} />
+                    <PhotoThumb {backend} photoId={item.photo.id} tier="thumb" alt={item.photo.filename} ext={item.photo.ext} />
                     {#if isVideoExt(item.photo.ext)}
                       <span class="video-badge" aria-hidden="true">{t('library.videoBadge')}</span>
                     {/if}

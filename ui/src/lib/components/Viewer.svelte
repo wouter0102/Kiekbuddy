@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { Backend, LibraryItem, Settings } from '../types';
-  import { getPhotoImage } from '../state/images';
-  import { formatDate, formatDateTime, formatCoords, hasGps, osmUrl, photoCount, isVideoExt } from '../format';
+  import { getPhotoImage, peekPhotoImage } from '../state/images';
+  import { formatDate, formatDateTime, formatCoords, hasGps, osmUrl, photoCount, isVideoExt, formatBytes, formatName, isRawExt, isHeicExt } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t } from '../i18n.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
@@ -61,6 +61,30 @@
   let loopSlideshow = $derived(settings?.slideshow_loop ?? true);
   let displaySrc = $derived(zoomed && originalSrc && originalFor === cur?.photo.id ? originalSrc : previewSrc);
   let isVideo = $derived(!!cur && isVideoExt(cur.photo.ext));
+  let previewStatus = $derived.by(() => {
+    if (!cur) return '';
+    if (loadError) {
+      if (isRawExt(cur.photo.ext)) return t('viewer.rawNoPreview');
+      if (isHeicExt(cur.photo.ext)) return t('viewer.heicNoPreview');
+      return loadError;
+    }
+    return loadingImage ? t('common.loading') : t('viewer.previewAvailable');
+  });
+  // Filmstrips can span up to 2000 photos; only mount a window around the
+  // current photo so it does not request hundreds of thumbnails at once.
+  let filmstripEntries = $derived.by(() => {
+    if (!settings?.viewer_filmstrip || slideshow || total <= 1) return [];
+    const radius = 16;
+    const start = Math.max(0, index - radius);
+    const end = Math.min(total, index + radius + 1);
+    return items.slice(start, end).map((it, k) => ({ it, i: start + k }));
+  });
+
+  function previewErrorFor(ext: string): string {
+    if (isRawExt(ext)) return t('viewer.rawNoPreview');
+    if (isHeicExt(ext)) return t('viewer.heicNoPreview');
+    return t('viewer.photoError');
+  }
 
   // Load the preview whenever the current photo changes; preload neighbours.
   $effect(() => {
@@ -109,6 +133,20 @@
       return;
     }
     loadingImage = true;
+    // When no larger preview is cached yet, show the already-loaded thumbnail
+    // immediately (if any) while the preview is generated in the background.
+    // `peekPhotoImage` never starts an extra decode for an unseen photo.
+    if (!item.preview_cached) {
+      const cachedThumb = peekPhotoImage(item.photo.id, 'thumb');
+      if (cachedThumb) {
+        cachedThumb
+          .then((url) => {
+            if (token !== preloadToken || previewSrc) return;
+            previewSrc = url;
+          })
+          .catch(() => {});
+      }
+    }
     getPhotoImage(backend, item.photo.id, 'preview')
       .then((url) => {
         if (token !== preloadToken) return;
@@ -117,8 +155,9 @@
       })
       .catch(async () => {
         if (token !== preloadToken) return;
-        // No preview cached: try the original when the drive is online.
-        if (item.volume_online) {
+        // No preview cached: try the original when the drive is online and the
+        // browser can display the format (RAW/HEIC originals cannot be decoded).
+        if (item.volume_online && !isRawExt(item.photo.ext) && !isHeicExt(item.photo.ext)) {
           try {
             const url = await getPhotoImage(backend, item.photo.id, 'original');
             if (token !== preloadToken) return;
@@ -131,7 +170,7 @@
         }
         if (token !== preloadToken) return;
         loadError = item.volume_online
-          ? t('viewer.photoError')
+          ? previewErrorFor(item.photo.ext)
           : t('viewer.needDrivePhoto', { volume: item.volume_name });
         loadingImage = false;
       });
@@ -402,6 +441,7 @@
       <button class="vbtn" onclick={toggleFullscreen} class:on={fullscreen} title={t('viewer.fullscreenTitle')}>
         {fullscreen ? t('viewer.small') : t('viewer.big')}
       </button>
+      <button class="vbtn round viewer-close" onclick={close} aria-label={t('common.close')} title={t('viewer.closeTitle')}>×</button>
     </div>
   </div>
 
@@ -419,7 +459,6 @@
         <div class="viewer-message">
           <div style="font-size:46px" aria-hidden="true">📷</div>
           <p>{loadError}</p>
-          <button class="vbtn" onclick={close}>{t('common.back')}</button>
         </div>
       {:else if isVideo && cur}
         {#if videoUrl && videoFor === cur.photo.id}
@@ -448,6 +487,12 @@
           onpointermove={onPointerMove}
           onpointerup={onPointerUp}
           onpointercancel={onPointerUp}
+          onerror={() => {
+            if (cur) {
+              loadError = previewErrorFor(cur.photo.ext);
+              loadingImage = false;
+            }
+          }}
         />
       {:else}
         <div class="viewer-message">
@@ -465,9 +510,9 @@
 
     {#if settings?.viewer_filmstrip && !slideshow && total > 1}
       <div class="filmstrip" aria-label={t('viewer.filmstripAria')}>
-        {#each items as it, i (it.photo.id)}
+        {#each filmstripEntries as { it, i } (it.photo.id)}
           <button class="film-thumb" class:active={i === index} onclick={() => goTo(i)} aria-label={t('viewer.goToPhoto', { n: i + 1 })}>
-            <PhotoThumb {backend} photoId={it.photo.id} tier="thumb" alt="" />
+            <PhotoThumb {backend} photoId={it.photo.id} tier="thumb" alt="" ext={it.photo.ext} />
           </button>
         {/each}
       </div>
@@ -476,6 +521,25 @@
     {#if infoOpen && cur && !slideshow}
       <aside class="viewer-info" aria-label={t('viewer.infoAria')}>
         <h3>{t('viewer.about')}</h3>
+        <div class="info-row">
+          <span class="k">{t('viewer.file')}</span>
+          <span class="v">
+            <div class="info-filename">{cur.photo.filename}</div>
+            <div class="path">{cur.photo.rel_path}</div>
+          </span>
+        </div>
+        <div class="info-row">
+          <span class="k">{t('viewer.format')}</span>
+          <span class="v">{formatName(cur.photo.ext)}</span>
+        </div>
+        <div class="info-row">
+          <span class="k">{t('viewer.size')}</span>
+          <span class="v">{formatBytes(cur.photo.size_bytes)}</span>
+        </div>
+        <div class="info-row">
+          <span class="k">{t('viewer.preview')}</span>
+          <span class="v">{previewStatus}</span>
+        </div>
         <div class="info-row">
           <span class="k">{t('viewer.date')}</span>
           <span class="v">{cur.photo.taken_local ? formatDateTime(cur.photo.taken_local) : t('common.unknownDate')}</span>
@@ -514,14 +578,15 @@
     <button class="vbtn prev-btn" onclick={prev} disabled={index === 0}>{t('viewer.prev')}</button>
     <div class="center-col">
       <div class="viewer-counter" aria-live="polite">{t('viewer.counter', { pos: position, total })}</div>
-      <button class="btn btn-primary btn-lg" onclick={close}>{t('common.back')}</button>
     </div>
     <button class="vbtn next-btn" onclick={next} disabled={index === total - 1}>{t('viewer.next')}</button>
   </div>
 </div>
 
 <style>
-  .center-col { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 240px; }
+  .center-col { display: flex; align-items: center; justify-content: center; min-width: 240px; }
+  .viewer-close { margin-left: 4px; font-size: 28px; line-height: 1; padding-bottom: 3px; }
+  .info-filename { font-weight: 600; overflow-wrap: anywhere; }
   .prev-btn { min-width: 140px; min-height: 56px; font-size: 18px; }
   .next-btn { min-width: 140px; min-height: 56px; font-size: 18px; }
   .viewer-message { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--viewer-ink); text-align: center; padding: 24px; max-width: 520px; }

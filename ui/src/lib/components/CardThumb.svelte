@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { getCardThumb } from '../state/images';
   import type { Backend } from '../types';
   import { t } from '../i18n.svelte';
@@ -13,8 +14,29 @@
 
   let src = $state<string | null>(null);
   let failed = $state(false);
+  let host: HTMLDivElement;
+  let visible = $state(false);
+
+  onMount(() => {
+    if (!('IntersectionObserver' in window)) {
+      visible = true;
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          visible = true;
+          io.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' },
+    );
+    io.observe(host);
+    return () => io.disconnect();
+  });
 
   $effect(() => {
+    if (!visible) return;
     let cancelled = false;
     const vol = volumeId;
     const rel = relPath;
@@ -33,13 +55,16 @@
   });
 </script>
 
-{#if src}
-  <img {src} {alt} draggable="false" />
-{:else}
-  <div class="ph" role="img" aria-label={alt || (video ? t('library.videoBadge') : t('common.noDate'))}>{failed ? (video ? '▶' : '🖼') : '…'}</div>
-{/if}
+<div class="thumb" bind:this={host}>
+  {#if src}
+    <img {src} {alt} draggable="false" />
+  {:else}
+    <div class="ph" role="img" aria-label={alt || (video ? t('library.videoBadge') : t('common.noDate'))}>{failed ? (video ? '▶' : '🖼') : '…'}</div>
+  {/if}
+</div>
 
 <style>
+  .thumb { width: 100%; height: 100%; }
   img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .ph { width: 100%; height: 100%; display: grid; place-items: center; background: #e9e5db; color: #8a8478; font-size: 26px; }
 </style>

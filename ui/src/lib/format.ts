@@ -124,6 +124,28 @@ export function placeholderPhoto(opts: { label: string; sub?: string; color?: st
 }
 
 export const VIDEO_EXTS = ['mp4', 'm4v', 'mov', 'webm', 'avi', 'mkv', 'wmv', 'mts', 'm2ts', '3gp', '3g2', 'mpg', 'mpeg', 'flv'];
+export const RAW_EXTS = ['dng', 'cr2', 'cr3', 'nef', 'arw', 'orf', 'rw2', 'raf', 'pef', 'srw', '3fr', 'iiq', 'x3f'];
+export const HEIC_EXTS = ['heic', 'heif', 'avif'];
+
+/** Whether a file extension is a camera RAW format (preview comes from the embedded JPEG). */
+export function isRawExt(ext: string | null | undefined): boolean {
+  return !!ext && RAW_EXTS.includes(ext.toLowerCase());
+}
+
+/** Whether a file extension is HEIC/HEIF/AVIF. */
+export function isHeicExt(ext: string | null | undefined): boolean {
+  return !!ext && HEIC_EXTS.includes(ext.toLowerCase());
+}
+
+/** Human-readable file format, e.g. `JPEG`, `RAW · CR2`, `HEIC`, `MP4`. */
+export function formatName(ext: string | null | undefined): string {
+  const e = (ext ?? '').toLowerCase();
+  if (!e) return '—';
+  if (isRawExt(e)) return `RAW · ${e.toUpperCase()}`;
+  if (e === 'jpg' || e === 'jpeg') return 'JPEG';
+  if (e === 'tif' || e === 'tiff') return 'TIFF';
+  return e.toUpperCase();
+}
 
 /** Whether a file extension is a video format Kiekbuddy shows in the library. */
 export function isVideoExt(ext: string | null | undefined): boolean {

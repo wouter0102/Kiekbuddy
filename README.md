@@ -294,9 +294,12 @@ console errors**:
 
 Not yet covered by automated tests: real-hardware behaviour (Windows and Linux
 volume detection, safe eject, installers on real machines, WebView rendering),
-HEIC/RAW thumbnails (the `image` crate cannot decode them; they show a
-placeholder while ingest and viewing the original still work — planned: Windows
-Shell thumbnailer), and a 10k+ library on real hardware.
+HEIC/HEIF thumbnails (not decoded yet: they show a format placeholder while
+ingest still works and the Info panel explains why; planned: Windows Shell
+thumbnailer), and a 10k+ library on real hardware. Camera RAW files (CR2, CR3,
+NEF, ARW, DNG, …) are supported through the JPEG preview embedded in the file;
+RAW files without a readable embedded preview show a placeholder and the Info
+panel shows the format and preview status.
 
 ---
 
@@ -322,7 +325,7 @@ Shell thumbnailer), and a 10k+ library on real hardware.
   preview + administrator approval + batch copy → verify → remove with journal/undo,
   modelled on `photorg`); optional offline reverse geocoding (GeoNames) for
   place names; Windows Shell (`IShellItemImageFactory`) thumbnails for
-  HEIC/RAW; autostart wiring on Windows; per-photo progress events during copy;
+  HEIC; autostart wiring on Windows; per-photo progress events during copy;
   administrator session token for PIN-protected commands.
 - **v2** — deterministic question-tree helper and structured search; only then
   an optional LLM help-assistant (read-only index queries, metadata only, no

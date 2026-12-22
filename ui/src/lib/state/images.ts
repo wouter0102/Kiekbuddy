@@ -31,6 +31,16 @@ export function getPhotoImage(backend: Backend, photoId: number, tier: 'thumb' |
   return cached(`${tier}:${photoId}`, () => backend.photo_image(photoId, tier));
 }
 
+/** Return an already-requested image promise without starting a new load. */
+export function peekPhotoImage(photoId: number, tier: 'thumb' | 'preview' | 'original' = 'thumb'): Promise<string> | null {
+  const key = `${tier}:${photoId}`;
+  const p = cache.get(key);
+  if (!p) return null;
+  cache.delete(key);
+  cache.set(key, p);
+  return p;
+}
+
 /** Cached 320 px thumbnail of a card photo (wizard pick grid — never the full original). */
 export function getCardThumb(backend: Backend, volumeId: string, relPath: string): Promise<string> {
   return cached(`cardthumb:${volumeId}:${relPath}`, () => backend.card_thumb(volumeId, relPath));

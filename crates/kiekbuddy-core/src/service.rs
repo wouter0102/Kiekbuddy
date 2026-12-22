@@ -6,6 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -22,7 +24,7 @@ use crate::inventory::{self, InventoryReport};
 use crate::model::*;
 use crate::pathing;
 use crate::planner::{self, DriveCapacity, PlanProposal, YearSize};
-use crate::platform::PlatformHandles;
+use crate::platform::{PlatformHandles, Thumbnailer};
 use crate::{CoreError, CoreResult};
 
 pub const THUMB_SIZE: u32 = 320;
@@ -129,6 +131,101 @@ pub struct AppService {
     card_scan_cache: std::sync::Mutex<Option<(String, std::time::Instant, CardScan)>>,
     /// Counts cache writes so the LRU prune runs only now and then.
     cache_writes: std::sync::atomic::AtomicU64,
+}
+
+/// A cached image that must be generated from its original. Resolved under the
+/// service lock, then decoded/encoded without it.
+#[derive(Clone)]
+pub struct ImageGeneration {
+    /// Library photo id (for `thumb_state` bookkeeping), or `None` for card photos.
+    pub photo_id: Option<i64>,
+    pub src: PathBuf,
+    pub target: PathBuf,
+    pub size: u32,
+    /// Cached lower/higher tier that can be used when generation fails.
+    pub fallback: Option<PathBuf>,
+    pub thumbnails: Arc<dyn Thumbnailer>,
+}
+
+impl std::fmt::Debug for ImageGeneration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageGeneration")
+            .field("photo_id", &self.photo_id)
+            .field("src", &self.src)
+            .field("target", &self.target)
+            .field("size", &self.size)
+            .field("fallback", &self.fallback)
+            .finish()
+    }
+}
+
+/// Result of planning how to serve an image request.
+#[derive(Debug, Clone)]
+pub enum ImagePlan {
+    /// Read the file as-is (cache hit or the full original).
+    Read { path: PathBuf, mime: &'static str },
+    /// Generate a cached JPEG from the original.
+    Generate(ImageGeneration),
+}
+
+fn temp_sibling(target: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut name = target
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(format!(".{}.{n}.part", std::process::id()));
+    target.with_file_name(name)
+}
+
+/// Write a generated image into the cache atomically. A unique temp name
+/// keeps concurrent requests for the same photo from clobbering each other.
+fn write_cache_file(target: &Path, bytes: &[u8]) -> CoreResult<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = temp_sibling(target);
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Run an image generation task outside the service lock: decode + resize +
+/// encode + cache write. On failure the fallback cache file is used when
+/// present. Returns `(result, new thumb_state, wrote_cache)`.
+pub fn run_image_generation(gen: &ImageGeneration) -> (CoreResult<Vec<u8>>, &'static str, bool) {
+    match gen.thumbnails.thumbnail_jpeg(&gen.src, gen.size) {
+        Ok(bytes) => {
+            let wrote = match write_cache_file(&gen.target, &bytes) {
+                Ok(()) => true,
+                Err(e) => {
+                    crate::logging::warn(format!(
+                        "could not write image cache {}: {e}",
+                        gen.target.display()
+                    ));
+                    false
+                }
+            };
+            (Ok(bytes), "ready", wrote)
+        }
+        Err(e) => {
+            if let Some(fb) = gen.fallback.as_ref().filter(|p| p.is_file()) {
+                match fs::read(fb) {
+                    Ok(bytes) => (Ok(bytes), "failed", false),
+                    Err(_) => (Err(e), "failed", false),
+                }
+            } else {
+                (Err(e), "failed", false)
+            }
+        }
+    }
 }
 
 impl AppService {
@@ -672,49 +769,34 @@ impl AppService {
             .map(|root| pathing::join_rel(root, &photo.rel_path))
     }
 
-    /// Make sure a cached JPEG exists for `photo` at `size` (320 or 1600),
-    /// generating it from the original when the drive is online.
-    pub fn ensure_cached_image(&self, photo: &Photo, size: u32) -> CoreResult<PathBuf> {
-        let key = Self::thumb_key(
-            &photo.volume_id,
-            &photo.rel_path,
-            photo.size_bytes,
-            photo.mtime_ns,
-        );
-        let target = self.cache_file(&key, size);
-        if target.is_file() {
-            return Ok(target);
+    fn original_mime(ext: &str) -> &'static str {
+        match ext {
+            "png" => "image/png",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "tif" | "tiff" => "image/tiff",
+            "heic" | "heif" => "image/heic",
+            "avif" => "image/avif",
+            "mp4" | "m4v" => "video/mp4",
+            "mov" => "video/quicktime",
+            "webm" => "video/webm",
+            "avi" => "video/x-msvideo",
+            "mkv" => "video/x-matroska",
+            "wmv" => "video/x-ms-wmv",
+            "mts" | "m2ts" => "video/mp2t",
+            "3gp" | "3g2" => "video/3gpp",
+            "mpg" | "mpeg" => "video/mpeg",
+            "flv" => "video/x-flv",
+            _ => "image/jpeg",
         }
-        let src = self
-            .original_path(photo)
-            .filter(|p| p.is_file())
-            .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))?;
-        let bytes = match self.platform.thumbnails.thumbnail_jpeg(&src, size) {
-            Ok(b) => b,
-            Err(e) => {
-                let _ = self.store.set_photo_thumb_state(photo.id, "failed");
-                return Err(e);
-            }
-        };
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = target.with_extension("jpg.part");
-        fs::write(&tmp, &bytes)?;
-        fs::rename(&tmp, &target)?;
-        let _ = self.store.set_photo_thumb_state(photo.id, "ready");
-        self.note_cache_write();
-        Ok(target)
     }
 
-    /// Bytes + MIME type for a photo at a given tier:
-    /// * `thumb`    — 320 px cached JPEG
-    /// * `preview`  — 1600 px cached JPEG (works offline once cached)
-    /// * `original` — the full original file (requires the drive to be online)
-    ///
-    /// For `thumb`/`preview` an existing lower-tier cache is used as a fallback
-    /// before giving up with `DriveMissing`.
-    pub fn image_bytes(&self, photo_id: i64, tier: &str) -> CoreResult<(Vec<u8>, String)> {
+    /// Plan how to serve a photo image at a given tier. All lookups and cache
+    /// path decisions happen here (fast, under the service lock); the actual
+    /// decoding/encoding is left to [`run_image_generation`] so several images
+    /// can be generated in parallel without serializing the whole service.
+    pub fn plan_image(&self, photo_id: i64, tier: &str) -> CoreResult<ImagePlan> {
         let photo = self
             .store
             .get_photo(photo_id)?
@@ -725,77 +807,113 @@ impl AppService {
                     .original_path(&photo)
                     .filter(|p| p.is_file())
                     .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))?;
-                let bytes = fs::read(&path)?;
-                let mime = match photo.ext.as_str() {
-                    "png" => "image/png",
-                    "webp" => "image/webp",
-                    "gif" => "image/gif",
-                    "bmp" => "image/bmp",
-                    "tif" | "tiff" => "image/tiff",
-                    "heic" | "heif" => "image/heic",
-                    "avif" => "image/avif",
-                    "mp4" | "m4v" => "video/mp4",
-                    "mov" => "video/quicktime",
-                    "webm" => "video/webm",
-                    "avi" => "video/x-msvideo",
-                    "mkv" => "video/x-matroska",
-                    "wmv" => "video/x-ms-wmv",
-                    "mts" | "m2ts" => "video/mp2t",
-                    "3gp" | "3g2" => "video/3gpp",
-                    "mpg" | "mpeg" => "video/mpeg",
-                    "flv" => "video/x-flv",
-                    _ => "image/jpeg",
-                };
-                Ok((bytes, mime.to_string()))
+                Ok(ImagePlan::Read {
+                    path,
+                    mime: Self::original_mime(&photo.ext),
+                })
             }
             "preview" => {
                 let cached = self.preview_path(&photo);
                 if cached.is_file() {
-                    return Ok((fs::read(cached)?, "image/jpeg".to_string()));
+                    return Ok(ImagePlan::Read {
+                        path: cached,
+                        mime: "image/jpeg",
+                    });
                 }
-                match self.ensure_cached_image(&photo, PREVIEW_SIZE) {
-                    Ok(p) => Ok((fs::read(p)?, "image/jpeg".to_string())),
-                    Err(e) => {
-                        // fall back to the small cached thumbnail (offline)
+                let src = match self.original_path(&photo).filter(|p| p.is_file()) {
+                    Some(p) => p,
+                    None => {
+                        // Offline with a cached thumbnail: show what we have.
                         let thumb = self.thumb_path(&photo);
                         if thumb.is_file() {
-                            Ok((fs::read(thumb)?, "image/jpeg".to_string()))
-                        } else {
-                            Err(e)
+                            return Ok(ImagePlan::Read {
+                                path: thumb,
+                                mime: "image/jpeg",
+                            });
                         }
+                        return Err(CoreError::DriveMissing(photo.volume_id.clone()));
                     }
-                }
+                };
+                let thumb = self.thumb_path(&photo);
+                Ok(ImagePlan::Generate(ImageGeneration {
+                    photo_id: Some(photo.id),
+                    src,
+                    target: cached,
+                    size: PREVIEW_SIZE,
+                    fallback: thumb.is_file().then_some(thumb),
+                    thumbnails: self.platform.thumbnails.clone(),
+                }))
             }
             _ => {
                 let cached = self.thumb_path(&photo);
                 if cached.is_file() {
-                    return Ok((fs::read(cached)?, "image/jpeg".to_string()));
+                    return Ok(ImagePlan::Read {
+                        path: cached,
+                        mime: "image/jpeg",
+                    });
                 }
-                match self.ensure_cached_image(&photo, THUMB_SIZE) {
-                    Ok(p) => Ok((fs::read(p)?, "image/jpeg".to_string())),
-                    Err(e) => {
+                let src = match self.original_path(&photo).filter(|p| p.is_file()) {
+                    Some(p) => p,
+                    None => {
                         let prev = self.preview_path(&photo);
                         if prev.is_file() {
-                            Ok((fs::read(prev)?, "image/jpeg".to_string()))
-                        } else {
-                            Err(e)
+                            return Ok(ImagePlan::Read {
+                                path: prev,
+                                mime: "image/jpeg",
+                            });
                         }
+                        return Err(CoreError::DriveMissing(photo.volume_id.clone()));
                     }
-                }
+                };
+                let prev = self.preview_path(&photo);
+                Ok(ImagePlan::Generate(ImageGeneration {
+                    photo_id: Some(photo.id),
+                    src,
+                    target: cached,
+                    size: THUMB_SIZE,
+                    fallback: prev.is_file().then_some(prev),
+                    thumbnails: self.platform.thumbnails.clone(),
+                }))
             }
         }
     }
 
-    /// Downscaled JPEG preview of a card photo for the wizard's pick grid.
-    /// Generated on demand from the original (320 px on the long side) and
-    /// cached by card identity + path + size + mtime, so a card with hundreds
-    /// of photos never ships full-size originals to the UI.
-    pub fn card_thumbnail_bytes(
+    /// Record the result of a generated photo image (called after the work
+    /// outside the service lock finishes). Best effort.
+    pub fn record_image_result(&self, photo_id: i64, state: &str, wrote_cache: bool) {
+        let _ = self.store.set_photo_thumb_state(photo_id, state);
+        if wrote_cache {
+            self.note_cache_write();
+        }
+    }
+
+    /// Bytes + MIME type for a photo at a given tier:
+    /// * `thumb`    — 320 px cached JPEG
+    /// * `preview`  — 1600 px cached JPEG (works offline once cached)
+    /// * `original` — the full original file (requires the drive to be online)
+    ///
+    /// For `thumb`/`preview` an existing lower-tier cache is used as a fallback
+    /// before giving up with `DriveMissing`.
+    pub fn image_bytes(&self, photo_id: i64, tier: &str) -> CoreResult<(Vec<u8>, String)> {
+        match self.plan_image(photo_id, tier)? {
+            ImagePlan::Read { path, mime } => Ok((fs::read(path)?, mime.to_string())),
+            ImagePlan::Generate(gen) => {
+                let (result, state, wrote) = run_image_generation(&gen);
+                if let Some(id) = gen.photo_id {
+                    self.record_image_result(id, state, wrote);
+                }
+                Ok((result?, "image/jpeg".to_string()))
+            }
+        }
+    }
+
+    /// Plan a cached thumbnail for a card photo (wizard pick grid).
+    pub fn plan_card_thumb(
         &self,
         volume_id: &str,
         rel_path: &str,
         size: u32,
-    ) -> CoreResult<Vec<u8>> {
+    ) -> CoreResult<ImagePlan> {
         let root = self
             .roots
             .get(volume_id)
@@ -804,6 +922,9 @@ impl AppService {
         let abs = pathing::safe_join_rel(root, &rel)
             .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
         let meta = fs::metadata(&abs)?;
+        if !meta.is_file() {
+            return Err(CoreError::NotFound(format!("card file {rel}")));
+        }
         let mtime_ns = meta
             .modified()
             .ok()
@@ -818,17 +939,41 @@ impl AppService {
             .join(&key[..2])
             .join(format!("{key}_{size}.jpg"));
         if target.is_file() {
-            return Ok(fs::read(target)?);
+            return Ok(ImagePlan::Read {
+                path: target,
+                mime: "image/jpeg",
+            });
         }
-        let bytes = self.platform.thumbnails.thumbnail_jpeg(&abs, size)?;
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+        Ok(ImagePlan::Generate(ImageGeneration {
+            photo_id: None,
+            src: abs,
+            target,
+            size,
+            fallback: None,
+            thumbnails: self.platform.thumbnails.clone(),
+        }))
+    }
+
+    /// Downscaled JPEG preview of a card photo for the wizard's pick grid.
+    /// Generated on demand from the original (320 px on the long side) and
+    /// cached by card identity + path + size + mtime, so a card with hundreds
+    /// of photos never ships full-size originals to the UI.
+    pub fn card_thumbnail_bytes(
+        &self,
+        volume_id: &str,
+        rel_path: &str,
+        size: u32,
+    ) -> CoreResult<Vec<u8>> {
+        match self.plan_card_thumb(volume_id, rel_path, size)? {
+            ImagePlan::Read { path, .. } => Ok(fs::read(path)?),
+            ImagePlan::Generate(gen) => {
+                let (result, _state, wrote) = run_image_generation(&gen);
+                if wrote {
+                    self.note_cache_write();
+                }
+                result
+            }
         }
-        let tmp = target.with_extension("jpg.part");
-        fs::write(&tmp, &bytes)?;
-        fs::rename(&tmp, &target)?;
-        self.note_cache_write();
-        Ok(bytes)
     }
 
     /// Original bytes of a card photo (used when a full-size card review is needed).

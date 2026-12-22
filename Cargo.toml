@@ -11,7 +11,7 @@ default-members = ["crates/kiekbuddy-core", "crates/kiekbuddy-platform"]
 exclude = ["ui"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 license = "MIT"
 
@@ -23,6 +23,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 blake3 = "1"
 kamadak-exif = "0.6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+zune-jpeg = "0.5"
 walkdir = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1", features = ["v4"] }
