@@ -56,17 +56,19 @@ def main() -> None:
     if tag not in (f"v{version}", version):
         fail(f"Tag {tag} does not match version {version} in tauri.conf.json")
 
-    exe = find("artifacts/windows/*-setup.exe")
+    exe = find("artifacts/windows/Kiekbuddy_*-setup.exe")
     exe_sig = exe + ".sig"
     if not os.path.isfile(exe_sig):
         fail(f"missing Windows updater signature: {exe_sig}")
 
-    appimage = find("artifacts/linux/*.AppImage")
+    appimage = find("artifacts/linux/Kiekbuddy_*.AppImage")
+    if "linuxdeploy" in os.path.basename(appimage):
+        fail("unexpected helper AppImage selected as the update artifact")
     appimage_sig = appimage + ".sig"
     if not os.path.isfile(appimage_sig):
         fail(f"missing AppImage updater signature: {appimage_sig} (is TAURI_SIGNING_PRIVATE_KEY set?)")
-    deb = find("artifacts/linux/*.deb")
-    rpm = find("artifacts/linux/*.rpm")
+    deb = find("artifacts/linux/Kiekbuddy_*.deb")
+    rpm = find("artifacts/linux/Kiekbuddy-*.rpm")
 
     def download_url(path: str) -> str:
         return f"https://github.com/{repo}/releases/download/{tag}/{os.path.basename(path)}"

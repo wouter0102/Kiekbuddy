@@ -92,7 +92,7 @@ jobs:
           mkdir -p dist-linux
           for root in target crates/kiekbuddy-desktop/target; do
             if [ -d "$root/release/bundle" ]; then
-              find "$root/release/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.AppImage.sig' \) -exec cp -v {} dist-linux/ \;
+              find "$root/release/bundle" -type f ! -path '*/tools/*' \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.AppImage.sig' \) -exec cp -v {} dist-linux/ \;
             fi
           done
           echo "--- collected ---"
