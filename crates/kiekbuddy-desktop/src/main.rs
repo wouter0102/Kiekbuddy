@@ -659,7 +659,9 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), WireError> {
                     );
                 }
             },
-            || {},
+            || {
+                kiekbuddy_core::logging::info("update downloaded and verified; starting installer");
+            },
         )
         .await
         .map_err(|e| updater_error("update install failed", e))?;
