@@ -183,8 +183,35 @@ export interface PhotoFilter {
   month?: number | null;
   unknown_date?: boolean;
   search?: string | null;
+  /** Physical folder path on the volume (`""` = drive root). */
+  folder?: string | null;
+  /** Only photos stored directly in `folder` (not in subfolders). */
+  folder_direct?: boolean;
   limit?: number | null;
   offset?: number | null;
+}
+
+export interface FolderDrive {
+  volume_id: string;
+  name: string;
+  photo_count: number;
+  online: boolean;
+}
+
+export interface LibraryFolder {
+  name: string;
+  rel_path: string;
+  photo_count: number;
+  has_children: boolean;
+}
+
+export interface FolderListing {
+  volume_id: string;
+  rel_path: string;
+  parent: string | null;
+  folders: LibraryFolder[];
+  direct_photo_count: number;
+  total_photo_count: number;
 }
 
 export interface ConflictItem {
@@ -331,6 +358,8 @@ export interface Backend {
   library(filter: PhotoFilter): Promise<LibraryItem[]>;
   library_by_ids(ids: number[]): Promise<LibraryItem[]>;
   viewer_context(filter: PhotoFilter, limit?: number): Promise<number[]>;
+  folder_drives(): Promise<FolderDrive[]>;
+  folder_listing(volume_id: string, rel_path?: string | null): Promise<FolderListing>;
   albums(): Promise<Album[]>;
   create_album(name: string, origin?: string): Promise<Album>;
   find_similar_album(name: string): Promise<Album | null>;

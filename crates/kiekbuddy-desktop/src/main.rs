@@ -12,7 +12,9 @@ use kiekbuddy_core::error::WireError;
 use kiekbuddy_core::indexer::ScanStats;
 use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
-use kiekbuddy_core::service::{CardScan, ImagePlan, IngestPlan, JobView, LibraryOverview};
+use kiekbuddy_core::service::{
+    CardScan, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobView, LibraryOverview,
+};
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
 use tauri::{Emitter, Manager, State};
@@ -86,6 +88,25 @@ async fn library_by_ids(
     ids: Vec<i64>,
 ) -> Result<Vec<LibraryItem>, WireError> {
     run_blocking(&state, move |s| s.library_by_ids(&ids)).await
+}
+
+/// Drives that contain indexed photos (folder browser root).
+#[tauri::command(rename_all = "snake_case")]
+async fn folder_drives(state: State<'_, Shared>) -> Result<Vec<FolderDrive>, WireError> {
+    run_blocking(&state, |s| s.folder_drives()).await
+}
+
+/// One level of the indexed folder tree for a drive (folder browser).
+#[tauri::command(rename_all = "snake_case")]
+async fn folder_listing(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_path: Option<String>,
+) -> Result<FolderListing, WireError> {
+    run_blocking(&state, move |s| {
+        s.folder_listing(&volume_id, rel_path.as_deref())
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -806,6 +827,8 @@ fn main() {
             library,
             library_by_ids,
             viewer_context,
+            folder_drives,
+            folder_listing,
             albums,
             create_album,
             find_similar_album,

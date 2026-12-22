@@ -800,6 +800,121 @@ fn simple_location_setup_destination_folders_and_card_reader() {
 }
 
 #[test]
+fn folder_browser_uses_indexed_folders_and_counts() {
+    let mut env = build_env();
+    // Existing photo on drive A: Foto's/2024/2024-06/IMG_2024_DUP.JPG.
+    testutil::write_real_exif_jpeg(
+        &env.drive_a.join("root.jpg"),
+        [10, 20, 30],
+        64,
+        48,
+        Some("2024:01:02 03:04:05"),
+        None,
+    );
+    fs::create_dir_all(env.drive_a.join("Familie/Verjaardag")).unwrap();
+    testutil::write_real_exif_jpeg(
+        &env.drive_a.join("Familie/Verjaardag/feest.jpg"),
+        [10, 20, 30],
+        64,
+        48,
+        Some("2024:03:04 03:04:05"),
+        None,
+    );
+    testutil::write_real_exif_jpeg(
+        &env.drive_a.join("Familie/feest2.jpg"),
+        [10, 20, 30],
+        64,
+        48,
+        Some("2024:03:05 03:04:05"),
+        None,
+    );
+    assert_eq!(env.svc.scan_volume("fake:A").unwrap().photos_seen, 4);
+
+    // Drive list only includes drives with indexed photos.
+    let drives = env.svc.folder_drives().unwrap();
+    assert_eq!(drives.len(), 1);
+    assert_eq!(drives[0].volume_id, "fake:A");
+    assert_eq!(drives[0].name, "Schijf A");
+    assert_eq!(drives[0].photo_count, 4);
+    assert!(drives[0].online);
+
+    // Drive root: one direct photo + two top-level folders with recursive counts.
+    let top = env.svc.folder_listing("fake:A", None).unwrap();
+    assert_eq!(top.rel_path, "");
+    assert_eq!(top.parent, None);
+    assert_eq!(top.direct_photo_count, 1);
+    assert_eq!(top.total_photo_count, 4);
+    let names: Vec<(&str, i64)> = top
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.photo_count))
+        .collect();
+    assert_eq!(names, vec![("Familie", 2), ("Foto's", 1)]);
+
+    // Folder filter: direct only vs recursive, case-insensitive paths.
+    let root_items = env
+        .svc
+        .library(&PhotoFilter {
+            volume_id: Some("fake:A".into()),
+            folder: Some(String::new()),
+            folder_direct: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(root_items.len(), 1);
+    assert_eq!(root_items[0].photo.filename, "root.jpg");
+
+    let fam_direct = env
+        .svc
+        .library(&PhotoFilter {
+            volume_id: Some("fake:A".into()),
+            folder: Some("familie".into()),
+            folder_direct: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(fam_direct.len(), 1);
+    assert_eq!(fam_direct[0].photo.filename, "feest2.jpg");
+
+    let fam_all = env
+        .svc
+        .library(&PhotoFilter {
+            volume_id: Some("fake:A".into()),
+            folder: Some("Familie".into()),
+            folder_direct: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(fam_all.len(), 2);
+
+    // Subfolder level.
+    let fam = env.svc.folder_listing("fake:A", Some("Familie")).unwrap();
+    assert_eq!(fam.rel_path, "Familie");
+    assert_eq!(fam.parent.as_deref(), Some(""));
+    assert_eq!(fam.direct_photo_count, 1);
+    assert_eq!(fam.total_photo_count, 2);
+    assert_eq!(fam.folders.len(), 1);
+    assert_eq!(fam.folders[0].name, "Verjaardag");
+    assert_eq!(fam.folders[0].rel_path, "Familie/Verjaardag");
+    assert_eq!(fam.folders[0].photo_count, 1);
+    assert!(fam.folders[0].has_children || fam.folders[0].photo_count == 1);
+
+    // Offline drive keeps its indexed folders available.
+    env.fake.unplug("fake:A");
+    env.svc.refresh_volumes().unwrap();
+    let drives = env.svc.folder_drives().unwrap();
+    assert_eq!(drives.len(), 1);
+    assert!(!drives[0].online);
+    assert_eq!(
+        env.svc
+            .folder_listing("fake:A", None)
+            .unwrap()
+            .total_photo_count,
+        4
+    );
+}
+
+#[test]
 fn browse_folders_lists_nested_directories_and_rejects_traversal() {
     let mut env = build_env();
     env.svc.refresh_volumes().unwrap();

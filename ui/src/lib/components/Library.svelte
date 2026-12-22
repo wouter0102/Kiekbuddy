@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Album, Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
-  import PhotoThumb from './PhotoThumb.svelte';
-  import { formatDate, formatMonth, formatMonthShort, hasGps, photoCount, isVideoExt } from '../format';
+  import PhotoTile from './PhotoTile.svelte';
+  import FolderBrowser from './FolderBrowser.svelte';
+  import { formatMonth, formatMonthShort, photoCount } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t } from '../i18n.svelte';
 
@@ -43,6 +45,25 @@
   // Inline date picker (calm month/year jump instead of scrolling for years).
   let datePickerOpen = $state(false);
   let pickerYear = $state<number | null>(null);
+
+  // Secondary "Browse folders" view; date filters/items stay in memory while
+  // browsing folders and the scroll position is restored on return.
+  let browseFolders = $state(false);
+  let dateScrollY = 0;
+
+  async function enterFolders() {
+    dateScrollY = window.scrollY;
+    datePickerOpen = false;
+    browseFolders = true;
+    await tick();
+    window.scrollTo(0, 0);
+  }
+
+  async function exitFolders() {
+    browseFolders = false;
+    await tick();
+    window.scrollTo(0, dateScrollY);
+  }
 
   // "Niet nu" on the card strip hides it for this card until it is reinserted.
   let dismissedCard = $state<string | null>(null);
@@ -308,6 +329,9 @@
     </div>
   {/if}
 
+  {#if browseFolders}
+    <FolderBrowser {backend} {overview} onOpenViewer={onOpenViewer} onBack={exitFolders} />
+  {:else}
   <section bind:this={gridEl} class="stack" aria-label={t('library.sectionAria')}>
     <div class="row between wrap">
       <div class="row" style="align-items: baseline">
@@ -325,6 +349,7 @@
       <button class="chip date-jump" class:active={!unknownDate && (year !== null || month !== null)} aria-expanded={datePickerOpen} onclick={toggleDatePicker}>
         📅 {dateButtonLabel}
       </button>
+      <button class="chip" onclick={enterFolders}>📁 {t('library.browseFolders')}</button>
       <button class="chip" class:active={unknownDate} onclick={() => { unknownDate = !unknownDate; year = null; month = null; datePickerOpen = false; }}>{t('common.unknownDate')} <span class="count">{overview.unknown_date_count}</span></button>
       <select class="select" style="width:auto; min-width:160px" aria-label={t('library.filterDriveAria')} bind:value={volumeId}>
         <option value={null}>{t('library.allDrives')}</option>
@@ -434,26 +459,7 @@
             <h3 class="date-header">{g.label} <span class="date-count">{g.entries.length}</span></h3>
             <div class="photo-grid">
               {#each g.entries as { item, index } (item.photo.id)}
-                <button class="photo-tile" onclick={() => openItem(index)} aria-label={t('library.tileOpenAria', { filename: item.photo.filename, date: item.photo.taken_local ? `, ${formatDate(item.photo.taken_local)}` : '' })}>
-                  <div class="photo-thumb">
-                    <PhotoThumb {backend} photoId={item.photo.id} tier="thumb" alt={item.photo.filename} ext={item.photo.ext} />
-                    {#if isVideoExt(item.photo.ext)}
-                      <span class="video-badge" aria-hidden="true">{t('library.videoBadge')}</span>
-                    {/if}
-                    {#if !item.volume_online}
-                      <span class="badge offline">{t('library.onDrive', { name: item.volume_name })}</span>
-                    {:else if item.photo.taken_year == null}
-                      <span class="badge neutral">{t('common.noDate')}</span>
-                    {/if}
-                    {#if hasGps(item.photo)}
-                      <span class="gps-dot" title={t('library.gpsTitle')}>📍</span>
-                    {/if}
-                  </div>
-                  <div class="photo-meta">
-                    <span class="date">{item.photo.taken_local ? formatDate(item.photo.taken_local) : t('common.unknownDate')}</span>
-                    <span class="sub">{item.album_names.length ? item.album_names.join(', ') : item.volume_name}</span>
-                  </div>
-                </button>
+                <PhotoTile {backend} {item} onopen={() => openItem(index)} />
               {/each}
             </div>
           </section>
@@ -471,6 +477,7 @@
       {/if}
     {/if}
   </section>
+  {/if}
 {/if}
 
 <style>
@@ -488,5 +495,4 @@
   .date-group + .date-group { margin-top: 22px; }
   .date-header { display: flex; align-items: baseline; gap: 10px; font-size: 21px; margin: 6px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
   .date-count { font-size: 15px; font-weight: 500; color: var(--muted); }
-  .video-badge { position: absolute; left: 8px; top: 8px; background: rgba(19, 23, 26, 0.72); color: #fff; border-radius: 999px; padding: 3px 10px; font-size: 13px; font-weight: 600; }
 </style>

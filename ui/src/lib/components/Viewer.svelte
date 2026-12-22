@@ -606,20 +606,13 @@
   </div>
 
   <div class="viewer-bottom">
-    <button class="vbtn prev-btn" onclick={prev} disabled={index === 0}>{t('viewer.prev')}</button>
-    <div class="center-col">
-      <div class="viewer-counter" aria-live="polite">{t('viewer.counter', { pos: position, total })}</div>
-    </div>
-    <button class="vbtn next-btn" onclick={next} disabled={index === total - 1}>{t('viewer.next')}</button>
+    <div class="viewer-counter" aria-live="polite">{t('viewer.counter', { pos: position, total })}</div>
   </div>
 </div>
 
 <style>
-  .center-col { display: flex; align-items: center; justify-content: center; min-width: 240px; }
   .viewer-close { margin-left: 4px; font-size: 28px; line-height: 1; padding-bottom: 3px; }
   .info-filename { font-weight: 600; overflow-wrap: anywhere; }
-  .prev-btn { min-width: 140px; min-height: 56px; font-size: 18px; }
-  .next-btn { min-width: 140px; min-height: 56px; font-size: 18px; }
   .viewer-message { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--viewer-ink); text-align: center; padding: 24px; max-width: 520px; }
   .viewer-message p { font-size: 20px; margin: 0; }
   .viewer-image-wrap img { transition: transform 120ms ease; }
@@ -632,8 +625,5 @@
   .viewer-nav[disabled] { opacity: 0.25; cursor: default; }
   @media (max-width: 760px) {
     .viewer-top { flex-wrap: wrap; }
-    .prev-btn, .next-btn { min-width: 56px; font-size: 0; }
-    .prev-btn::after { content: '‹'; font-size: 24px; }
-    .next-btn::after { content: '›'; font-size: 24px; }
   }
 </style>

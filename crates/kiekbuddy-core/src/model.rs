@@ -398,6 +398,15 @@ pub struct PhotoFilter {
     pub unknown_date: bool,
     /// Free-text match on filename.
     pub search: Option<String>,
+    /// Only photos inside this physical folder on the drive (`""` = drive root).
+    /// Combined with `volume_id` to keep the same folder path on different
+    /// drives separate.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// With `folder`: only photos stored directly in that folder (not in its
+    /// subfolders). Used by the folder browser.
+    #[serde(default)]
+    pub folder_direct: bool,
     #[serde(default)]
     pub limit: Option<i64>,
     #[serde(default)]

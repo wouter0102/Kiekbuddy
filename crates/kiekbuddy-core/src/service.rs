@@ -86,6 +86,43 @@ pub struct FolderInfo {
     pub photo_count: u64,
 }
 
+/// A drive with indexed photos, shown at the top of the library folder browser.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderDrive {
+    pub volume_id: String,
+    pub name: String,
+    pub photo_count: i64,
+    pub online: bool,
+}
+
+/// One subfolder in the library folder browser (counts include subfolders).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LibraryFolder {
+    pub name: String,
+    /// `/`-separated path relative to the drive root.
+    pub rel_path: String,
+    /// Indexed photos in this folder and all its subfolders.
+    pub photo_count: i64,
+    pub has_children: bool,
+}
+
+/// One level of the library folder browser for a drive (built from the index,
+/// so it also works while a drive is offline).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderListing {
+    pub volume_id: String,
+    /// Current folder path (`""` = drive root).
+    pub rel_path: String,
+    /// Parent folder path; `None` at the drive root.
+    pub parent: Option<String>,
+    /// Immediate subfolders that contain indexed photos.
+    pub folders: Vec<LibraryFolder>,
+    /// Photos stored directly in this folder (not in subfolders).
+    pub direct_photo_count: i64,
+    /// All indexed photos under this folder, including subfolders.
+    pub total_photo_count: i64,
+}
+
 /// One subfolder in the folder browser used by Locations (file-browser style).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FolderNode {
@@ -549,6 +586,112 @@ impl AppService {
     // ------------------------------------------------------------------
     // Library
     // ------------------------------------------------------------------
+
+    /// Drives that contain indexed photos, for the library folder browser.
+    pub fn folder_drives(&self) -> CoreResult<Vec<FolderDrive>> {
+        let counts: HashMap<String, i64> = self
+            .store
+            .photo_counts_by_volume()?
+            .into_iter()
+            .map(|(id, count, _)| (id, count))
+            .collect();
+        let mut out = Vec::new();
+        for v in self.store.list_volumes()? {
+            let count = counts.get(&v.id).copied().unwrap_or(0);
+            if count == 0 {
+                continue;
+            }
+            out.push(FolderDrive {
+                volume_id: v.id.clone(),
+                name: v.display_name(),
+                photo_count: count,
+                online: self.roots.contains_key(&v.id),
+            });
+        }
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(out)
+    }
+
+    /// One level of the indexed folder hierarchy for a drive: immediate
+    /// subfolders with recursive counts, plus a count of photos stored
+    /// directly in the current folder.
+    pub fn folder_listing(
+        &self,
+        volume_id: &str,
+        rel_path: Option<&str>,
+    ) -> CoreResult<FolderListing> {
+        let rel = pathing::normalize_rel(rel_path.unwrap_or(""));
+        let cur_comps = if rel.is_empty() {
+            0
+        } else {
+            rel.split('/').count()
+        };
+        let prefix = if rel.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", pathing::rel_path_key(&rel))
+        };
+        let mut folders: HashMap<String, (String, i64, bool)> = HashMap::new();
+        let mut direct = 0i64;
+        let mut total = 0i64;
+        for raw in self.store.photo_rel_paths(volume_id)? {
+            let path = pathing::normalize_rel(&raw);
+            let key = pathing::rel_path_key(&path);
+            if !key.starts_with(&prefix) {
+                continue;
+            }
+            let comps: Vec<&str> = path.split('/').collect();
+            let folder_count = comps.len().saturating_sub(1);
+            if folder_count < cur_comps {
+                continue;
+            }
+            total += 1;
+            if folder_count == cur_comps {
+                direct += 1;
+                continue;
+            }
+            let Some(child_name) = comps.get(cur_comps) else {
+                continue;
+            };
+            let child_rel = if rel.is_empty() {
+                (*child_name).to_string()
+            } else {
+                format!("{rel}/{child_name}")
+            };
+            let entry = folders
+                .entry(child_rel.to_lowercase())
+                .or_insert_with(|| (child_rel, 0, false));
+            entry.1 += 1;
+            if folder_count > cur_comps + 1 {
+                entry.2 = true;
+            }
+        }
+        let mut folder_list: Vec<LibraryFolder> = folders
+            .into_values()
+            .map(|(rel_path, count, has_children)| LibraryFolder {
+                name: rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string(),
+                rel_path,
+                photo_count: count,
+                has_children,
+            })
+            .collect();
+        folder_list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let parent = if rel.is_empty() {
+            None
+        } else if let Some(idx) = rel.rfind('/') {
+            Some(rel[..idx].to_string())
+        } else {
+            Some(String::new())
+        };
+        Ok(FolderListing {
+            volume_id: volume_id.to_string(),
+            rel_path: rel,
+            parent,
+            folders: folder_list,
+            direct_photo_count: direct,
+            total_photo_count: total,
+        })
+    }
 
     pub fn library(&self, filter: &PhotoFilter) -> CoreResult<Vec<LibraryItem>> {
         let photos = self.store.list_photos(filter)?;

@@ -33,6 +33,9 @@ export async function getBackend(): Promise<Backend> {
       library: (filter: PhotoFilter) => call('library', { filter }),
       library_by_ids: (ids: number[]) => call('library_by_ids', { ids }),
       viewer_context: (filter: PhotoFilter, limit?: number) => call('viewer_context', { filter, limit: limit ?? null }),
+      folder_drives: () => call('folder_drives'),
+      folder_listing: (volume_id: string, rel_path: string | null = null) =>
+        call('folder_listing', { volume_id, rel_path }),
       albums: () => call('albums'),
       create_album: (name: string, origin = 'client') => call('create_album', { name, origin }),
       find_similar_album: (name: string) => call('find_similar_album', { name }),

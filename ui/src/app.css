@@ -267,7 +267,7 @@ img { max-width: 100%; display: block; }
 .viewer-nav[disabled] { opacity: 0.25; cursor: default; }
 .viewer-nav.prev { left: 18px; }
 .viewer-nav.next { right: 18px; }
-.viewer-bottom { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 12px 20px 18px; min-height: 76px; background: linear-gradient(to top, rgba(0,0,0,0.5), rgba(0,0,0,0)); z-index: 2; transition: opacity 250ms ease; }
+.viewer-bottom { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 8px 20px 16px; min-height: 52px; background: linear-gradient(to top, rgba(0,0,0,0.5), rgba(0,0,0,0)); z-index: 2; transition: opacity 250ms ease; }
 .viewer-counter { font-size: 17px; font-weight: 600; color: var(--viewer-ink); min-width: 110px; text-align: center; font-variant-numeric: tabular-nums; }
 .viewer-back-big { position: absolute; left: 50%; bottom: 86px; transform: translateX(-50%); z-index: 4; }
 .viewer-badge { position: absolute; left: 50%; top: 84px; transform: translateX(-50%); z-index: 4; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; background: rgba(19,23,26,0.78); border: 1px solid rgba(255,255,255,0.18); border-radius: 14px; padding: 10px 16px; color: #f8e9cf; font-size: 15px; max-width: 92%; text-align: center; }

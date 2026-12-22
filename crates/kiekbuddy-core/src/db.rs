@@ -744,6 +744,31 @@ impl Store {
                 args.push(Value::Integer(m as i64));
             }
         }
+        if let Some(folder) = filter.folder.as_ref() {
+            let norm = crate::pathing::normalize_rel(folder).to_lowercase();
+            if norm.is_empty() {
+                if filter.folder_direct {
+                    // Photos directly on the drive root (no folder in rel_path).
+                    sql.push_str(" AND p.rel_path_key NOT LIKE '%/%'");
+                }
+            } else {
+                let escaped = norm
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                let prefix = format!("{escaped}/");
+                if filter.folder_direct {
+                    sql.push_str(
+                        " AND p.rel_path_key LIKE ? ESCAPE '\\' AND p.rel_path_key NOT LIKE ? ESCAPE '\\'",
+                    );
+                    args.push(Value::Text(format!("{prefix}%")));
+                    args.push(Value::Text(format!("{prefix}%/%")));
+                } else {
+                    sql.push_str(" AND p.rel_path_key LIKE ? ESCAPE '\\'");
+                    args.push(Value::Text(format!("{prefix}%")));
+                }
+            }
+        }
         if let Some(q) = filter
             .search
             .as_ref()
@@ -794,6 +819,17 @@ impl Store {
              GROUP BY taken_year ORDER BY taken_year DESC",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Relative paths of all indexed (non-missing) photos on a drive. Used by
+    /// the folder browser to build its folder list and counts from the index
+    /// (so offline drives remain browsable too).
+    pub fn photo_rel_paths(&self, volume_id: &str) -> CoreResult<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path FROM photos WHERE missing = 0 AND volume_id = ?1 ORDER BY rel_path",
+        )?;
+        let rows = stmt.query_map(params![volume_id], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 

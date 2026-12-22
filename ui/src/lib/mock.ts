@@ -6,7 +6,7 @@ declare const __APP_VERSION__: string;
 import { ApiError } from './types';
 import type {
   ActivePlan, Album, Backend, CardPhoto, CardScan, ConflictItem, ConnectedVolume, Drive,
-  DriveCapacity, EventItem, FolderInfo, FolderNode, IngestPlan, Job, JobItem, JobView, LibraryItem, LibraryOverview,
+  DriveCapacity, EventItem, FolderDrive, FolderInfo, FolderNode, IngestPlan, Job, JobItem, JobView, LibraryFolder, LibraryItem, LibraryOverview,
   Photo, PhotoFilter, Plan, PlanProposal, PlanYear, Question, RunOutcome, ScanStats, Settings,
   UndoReport, YearSize,
 } from './types';
@@ -331,6 +331,16 @@ export function createMockBackend(): Backend {
       if (f.year != null) list = list.filter((p) => p.photo.taken_year === f.year);
       if (f.month != null) list = list.filter((p) => p.photo.taken_month === f.month);
     }
+    if (f.folder != null) {
+      const prefix = f.folder.replace(/^\/+|\/+$/g, '').replace(/\\/g, '/').toLowerCase();
+      list = list.filter((p) => {
+        const key = p.photo.rel_path.replace(/\\/g, '/').toLowerCase();
+        if (!prefix) return f.folder_direct ? !key.includes('/') : true;
+        if (!key.startsWith(`${prefix}/`)) return false;
+        if (f.folder_direct) return !key.slice(prefix.length + 1).includes('/');
+        return true;
+      });
+    }
     if (f.search && f.search.trim()) {
       const q = f.search.trim().toLowerCase();
       list = list.filter((p) => p.photo.filename.toLowerCase().includes(q) || p.photo.rel_path.toLowerCase().includes(q) || p.album_names.some((n) => n.toLowerCase().includes(q)));
@@ -438,6 +448,63 @@ export function createMockBackend(): Backend {
     },
     async viewer_context(filter, limit = 2000) {
       return filterPhotos({ ...filter, limit, offset: 0 }).map((p) => p.photo.id);
+    },
+    async folder_drives() {
+      const counts = new Map<string, number>();
+      for (const p of photos) counts.set(p.photo.volume_id, (counts.get(p.photo.volume_id) ?? 0) + 1);
+      const out: FolderDrive[] = [];
+      for (const v of volumes) {
+        const count = counts.get(v.volume.id) ?? 0;
+        if (!count) continue;
+        out.push({
+          volume_id: v.volume.id,
+          name: v.volume.worker_name ?? v.volume.label,
+          photo_count: count,
+          online: v.online,
+        });
+      }
+      out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+      return out;
+    },
+    async folder_listing(volume_id, rel_path = null) {
+      const rel = (rel_path ?? '').replace(/^\/+|\/+$/g, '').replace(/\\/g, '/');
+      const curComps = rel ? rel.split('/').length : 0;
+      const prefix = rel ? `${rel.toLowerCase()}/` : '';
+      const map = new Map<string, LibraryFolder>();
+      let direct = 0;
+      let total = 0;
+      for (const item of photos) {
+        if (item.photo.volume_id !== volume_id) continue;
+        const path = item.photo.rel_path.replace(/\\/g, '/');
+        const key = path.toLowerCase();
+        if (!key.startsWith(prefix)) continue;
+        const comps = path.split('/');
+        const folderCount = comps.length - 1;
+        if (folderCount < curComps) continue;
+        total++;
+        if (folderCount === curComps) { direct++; continue; }
+        const childName = comps[curComps];
+        if (!childName) continue;
+        const childRel = rel ? `${rel}/${childName}` : childName;
+        const mapKey = childRel.toLowerCase();
+        let f = map.get(mapKey);
+        if (!f) {
+          f = { name: childName, rel_path: childRel, photo_count: 0, has_children: false };
+          map.set(mapKey, f);
+        }
+        f.photo_count++;
+        if (folderCount > curComps + 1) f.has_children = true;
+      }
+      const folders = [...map.values()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+      const parent = rel === '' ? null : rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+      return {
+        volume_id,
+        rel_path: rel,
+        parent,
+        folders,
+        direct_photo_count: direct,
+        total_photo_count: total,
+      };
     },
     async library_by_ids(ids) {
       const byId = new Map(photos.map((p) => [p.photo.id, p] as const));
