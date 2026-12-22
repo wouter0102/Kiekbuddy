@@ -48,12 +48,19 @@
     if (pollTimer) clearInterval(pollTimer);
   });
 
-  // Follow the saved language setting (default English). The write is untracked
-  // so a live language change from the Settings page is not reverted while the
-  // saved settings still hold the previous value.
+  // Follow the saved language setting (default English). Only react when the
+  // saved value actually changes: refreshing settings (e.g. after handling a
+  // question or saving locations) must not reset a live language change that
+  // has not been saved yet.
+  let appliedSavedLanguage: string | null = null;
   $effect(() => {
-    const lang = settings?.language;
-    untrack(() => setLocale(lang));
+    const lang = settings?.language ?? 'en';
+    untrack(() => {
+      if (lang !== appliedSavedLanguage) {
+        appliedSavedLanguage = lang;
+        setLocale(lang);
+      }
+    });
   });
 
   async function refreshAll() {

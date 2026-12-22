@@ -39,6 +39,9 @@ const SKIP_ON_SYSTEM_VOLUME: &[&str] = &[
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ScanStats {
     pub photos_seen: usize,
+    /// Files whose size + mtime were unchanged: only `last_seen_at` was touched.
+    #[serde(default)]
+    pub photos_unchanged: usize,
     pub photos_inserted_or_updated: usize,
     pub missing_marked: usize,
     pub unknown_date: usize,
@@ -123,6 +126,9 @@ pub fn scan_volume_in_roots(
     }
 
     let mut stats = ScanStats::default();
+    // Existing rows for this volume: unchanged files (same size + mtime) only
+    // get their `last_seen_at` touched, skipping EXIF parsing and hashing.
+    let existing = store.photos_by_volume(volume_id)?;
     store.conn.execute_batch("BEGIN IMMEDIATE")?;
     let result: CoreResult<()> = (|| {
         for start in &starts {
@@ -164,6 +170,31 @@ pub fn scan_volume_in_roots(
                     }
                 };
                 let size_bytes = meta.len();
+                let mtime = mtime_ns(&meta);
+                let rel_key = pathing::rel_path_key(&rel);
+                if let Some(old) = existing.get(&rel_key) {
+                    if old.size_bytes == size_bytes && old.mtime_ns == mtime {
+                        // Unchanged since the last scan: no file reads at all.
+                        store.touch_photo_seen(old.id, &scan_started)?;
+                        stats.photos_seen += 1;
+                        stats.photos_unchanged += 1;
+                        if old.taken_local.is_none() {
+                            stats.unknown_date += 1;
+                        }
+                        if old.gps_lat.is_some() && old.gps_lon.is_some() {
+                            stats.with_gps += 1;
+                        }
+                        if let Some(y) =
+                            crate::dates::year_month_parts(old.taken_local.as_deref()).0
+                        {
+                            *stats.by_year.entry(y).or_insert(0) += 1;
+                        }
+                        if stats.photos_seen % 50 == 0 {
+                            progress(stats.photos_seen, path);
+                        }
+                        continue;
+                    }
+                }
                 let filename = path
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
@@ -182,7 +213,7 @@ pub fn scan_volume_in_roots(
                     &filename,
                     &ext,
                     size_bytes,
-                    mtime_ns(&meta),
+                    mtime,
                     md.taken_local.as_deref(),
                     date_source,
                     partial.as_deref(),
@@ -322,6 +353,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         let stats = scan_volume(&mut store, "fake:card", &root, &mut |_, _| {}).unwrap();
         assert_eq!(stats.photos_seen, 4);
+        assert_eq!(
+            stats.photos_unchanged, 4,
+            "unchanged files skip EXIF + hashing"
+        );
         assert_eq!(stats.missing_marked, 1);
         assert_eq!(store.count_photos().unwrap(), 4);
         let all = store

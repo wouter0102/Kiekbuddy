@@ -22,6 +22,7 @@
   let questionText = $state('');
   let savingQuestion = $state(false);
   let questionSaved = $state(false);
+  let savedQuestion = $state('');
   let questionError = $state<string | null>(null);
 
   async function saveQuestion() {
@@ -32,12 +33,27 @@
     questionSaved = false;
     try {
       await backend.ask_question(text, 'hulp');
+      savedQuestion = text;
       questionText = '';
       questionSaved = true;
     } catch (e) {
       questionError = errorMessage(e);
     } finally {
       savingQuestion = false;
+    }
+  }
+
+  /** Open the mail app with the saved question pre-filled for the administrator. */
+  async function mailQuestion() {
+    if (!workerEmail || !savedQuestion) return;
+    const subject = t('help.mailQuestionSubject');
+    const body = `${savedQuestion}\n`;
+    try {
+      await backend.open_external(
+        `mailto:${workerEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+      );
+    } catch (e) {
+      toast(errorMessage(e), 'err');
     }
   }
 
@@ -77,7 +93,14 @@
         ></textarea>
       </label>
       {#if questionSaved}
-        <div class="callout ok" role="status" style="margin-top: 10px">{t('help.questionSaved', { name: workerNameCap })}</div>
+        <div class="callout ok" role="status" style="margin-top: 10px">
+          <div>{t('help.questionSaved', { name: workerNameCap })}</div>
+          {#if workerEmail}
+            <div style="margin-top: 8px">
+              <button class="btn btn-secondary btn-sm" onclick={mailQuestion}>{t('help.mailQuestion', { name: workerName })}</button>
+            </div>
+          {/if}
+        </div>
       {/if}
       {#if questionError}
         <div class="callout err" role="alert" style="margin-top: 10px">{questionError}</div>

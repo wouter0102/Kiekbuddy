@@ -133,8 +133,9 @@ tailnet).
 2. **Settings** (*Instellingen*) → choose a PIN (required for the administrator
    settings).
 3. **Locations** (*Locaties*; one card, three steps):
-   - **1. Which drives hold your photos?** tick the drives; per drive you can
-     also toggle the top-level folders that contain photos (e.g. only `Foto's`).
+   - **1. Which drives hold your photos?** tick the drives; per drive choose
+     **Whole drive** or **Only chosen folders** and tick folders in the folder
+     tree (e.g. `Foto's` › `2024`). A ticked folder includes all its subfolders.
    - **2. Where should new photos go?** choose the destination drive.
    - **3. Which drive do you usually use to transfer photos?** choose the usual
      ingest drive (card reader or portable drive). It is remembered by the

@@ -6,7 +6,7 @@ declare const __APP_VERSION__: string;
 import { ApiError } from './types';
 import type {
   ActivePlan, Album, Backend, CardPhoto, CardScan, ConflictItem, ConnectedVolume, Drive,
-  DriveCapacity, EventItem, FolderInfo, IngestPlan, Job, JobItem, JobView, LibraryItem, LibraryOverview,
+  DriveCapacity, EventItem, FolderInfo, FolderNode, IngestPlan, Job, JobItem, JobView, LibraryItem, LibraryOverview,
   Photo, PhotoFilter, Plan, PlanProposal, PlanYear, Question, RunOutcome, ScanStats, Settings,
   UndoReport, YearSize,
 } from './types';
@@ -451,6 +451,32 @@ export function createMockBackend(): Backend {
       const key = norm(name);
       if (!key) return null;
       return albums.find((a) => norm(a.name) === key) ?? null;
+    },
+    async browse_folders(volume_id, rel_path = null) {
+      const vol = volumes.find((v) => v.volume.id === volume_id);
+      if (!vol || !vol.online) throw new ApiError('the drive is not connected', 'drive_missing');
+      const prefix = (rel_path ?? '').replace(/^\/+|\/+$/g, '');
+      const allDirs = new Set<string>();
+      for (const item of photos) {
+        if (item.photo.volume_id !== volume_id) continue;
+        const parts = item.photo.rel_path.split('/').slice(0, -1);
+        let cur = '';
+        for (const part of parts) {
+          cur = cur ? `${cur}/${part}` : part;
+          allDirs.add(cur);
+        }
+      }
+      if (prefix && !allDirs.has(prefix)) throw new ApiError('folder not found', 'not_found');
+      const base = prefix ? `${prefix}/` : '';
+      const out: FolderNode[] = [];
+      for (const dir of allDirs) {
+        if (!dir.startsWith(base)) continue;
+        const rest = dir.slice(base.length);
+        if (!rest || rest.includes('/')) continue;
+        out.push({ name: rest, rel_path: dir, has_children: [...allDirs].some((x) => x.startsWith(`${dir}/`)) });
+      }
+      out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+      return out;
     },
     async photo_folders(volume_id) {
       if (volume_id === 'fake:card') {

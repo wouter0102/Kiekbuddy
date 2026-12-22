@@ -29,6 +29,8 @@ Notes for Fedora:
 
 ## How drives work on Linux
 
+- In **Settings → Locations** each drive is counted as a whole or only in the
+  folders you tick in the file-browser-style folder tree.
 - Drives come from `/proc/self/mounts`: every mounted block-device filesystem
   except `/boot*`, snap/loop mounts, container mounts, `overlay`/`squashfs`/
   `tmpfs` and other pseudo filesystems (each skipped mount is logged).

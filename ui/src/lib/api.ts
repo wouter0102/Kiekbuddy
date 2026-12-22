@@ -38,6 +38,8 @@ export async function getBackend(): Promise<Backend> {
       find_similar_album: (name: string) => call('find_similar_album', { name }),
       scan_volume: (volume_id: string) => call('scan_volume', { volume_id }),
       photo_folders: (volume_id: string) => call('photo_folders', { volume_id }),
+      browse_folders: (volume_id: string, rel_path: string | null = null) =>
+        call('browse_folders', { volume_id, rel_path }),
       card_scan: (volume_id: string) => call('card_scan', { volume_id }),
       plan_ingest: (volume_id: string, selected: string[] | null, album_id: number | null) =>
         call('plan_ingest', { volume_id, selected, album_id }),

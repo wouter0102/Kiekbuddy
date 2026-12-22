@@ -77,11 +77,20 @@ pub struct PlannedItem {
     pub dest_rel_path: String,
 }
 
-/// A top-level folder on a drive that contains photos (for the simple location picker).
+/// A top-level folder on a drive that contains photos (legacy folder chips).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FolderInfo {
     pub rel_path: String,
     pub photo_count: u64,
+}
+
+/// One subfolder in the folder browser used by Locations (file-browser style).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FolderNode {
+    pub name: String,
+    /// `/`-separated path relative to the volume root.
+    pub rel_path: String,
+    pub has_children: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,6 +319,16 @@ impl AppService {
 
     /// Scan one connected volume in place (read-only index).
     pub fn scan_volume(&mut self, volume_id: &str) -> CoreResult<ScanStats> {
+        self.scan_volume_with_progress(volume_id, &mut |_, _| {})
+    }
+
+    /// Like [`scan_volume`], reporting progress (`photos_seen`, current path)
+    /// while walking the drive (used for live status in the Settings UI).
+    pub fn scan_volume_with_progress(
+        &mut self,
+        volume_id: &str,
+        progress: &mut dyn FnMut(usize, &Path),
+    ) -> CoreResult<ScanStats> {
         let root = self
             .roots
             .get(volume_id)
@@ -330,13 +349,8 @@ impl AppService {
                 roots.join(", ")
             }
         ));
-        let stats = indexer::scan_volume_in_roots(
-            &mut self.store,
-            volume_id,
-            &root,
-            &roots,
-            &mut |_, _| {},
-        )?;
+        let stats =
+            indexer::scan_volume_in_roots(&mut self.store, volume_id, &root, &roots, progress)?;
         crate::logging::info(format!(
             "index finished for volume {volume_id}: {} photos, {} missing, {} without date, errors: {}",
             stats.photos_seen,
@@ -440,6 +454,92 @@ impl AppService {
     pub fn library(&self, filter: &PhotoFilter) -> CoreResult<Vec<LibraryItem>> {
         let photos = self.store.list_photos(filter)?;
         self.items_from_photos(photos)
+    }
+
+    /// List the immediate subfolders of `rel_path` on a drive (empty/`None` =
+    /// drive root) for the folder browser in Settings → Locations. Skips
+    /// hidden system folders (recycle bin, Windows/Program Files on a system
+    /// drive, symlinks). Paths are `/`-separated and relative to the volume.
+    pub fn browse_folders(
+        &self,
+        volume_id: &str,
+        rel_path: Option<&str>,
+    ) -> CoreResult<Vec<FolderNode>> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        let rel = rel_path.map(pathing::normalize_rel).unwrap_or_default();
+        let base = if rel.is_empty() {
+            root.clone()
+        } else {
+            pathing::safe_join_rel(&root, &rel)
+                .ok_or_else(|| CoreError::InvalidInput("invalid folder path".to_string()))?
+        };
+        if !base.is_dir() {
+            return Err(CoreError::NotFound(format!("folder {rel}")));
+        }
+        let is_system = root
+            .join("Windows")
+            .join("System32")
+            .join("kernel32.dll")
+            .exists();
+        let skip_any = ["$recycle.bin", "system volume information"];
+        let skip_top_system = [
+            "windows",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "recovery",
+            "perflogs",
+            "msocache",
+            "config.msi",
+            "documents and settings",
+            "$winreagent",
+            "$windows.~bt",
+            "$windows.~ws",
+            "onedrivetemp",
+        ];
+        let at_root = base == root;
+        let mut out: Vec<FolderNode> = Vec::new();
+        let Ok(rd) = fs::read_dir(&base) else {
+            return Ok(out);
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if skip_any.contains(&lower.as_str())
+                || (at_root && is_system && skip_top_system.contains(&lower.as_str()))
+            {
+                continue;
+            }
+            let child_rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let has_children = fs::read_dir(entry.path())
+                .map(|sub| {
+                    sub.flatten().any(|e| {
+                        let Ok(t) = e.file_type() else { return false };
+                        let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                        t.is_dir() && !t.is_symlink() && !skip_any.contains(&n.as_str())
+                    })
+                })
+                .unwrap_or(false);
+            out.push(FolderNode {
+                name,
+                rel_path: child_rel,
+                has_children,
+            });
+        }
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(out)
     }
 
     /// Library items for an ordered list of photo ids (viewer context across

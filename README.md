@@ -36,8 +36,8 @@ first use.
 | **Get photos off the card** (*Foto's van de kaart halen*; ingest wizard) | Starts Lightroom-style with **“Where are the new photos?”** (*Waar staan de nieuwe foto's?*): the connected cards and drives for *this* import (assigned ingest drive first with a badge, then cards, removable drives, other drives; the destination drive is skipped). Depends on what is plugged in right now — drive letters don’t matter, and “Choose another drive” (*Andere schijf kiezen*) goes back to the picker at any time. After picking: *“There are 242 photos on the card.”* (photos + videos) → pick photos in a **virtualised grid** (hundreds/thousands stay smooth) → *“Do you want to put these photos in a map?”* with three clear choices: **Yes, new map** (suggested name from the dates, e.g. *July 2026*) · **Yes, existing map** (tiles of existing maps only) · **No, without a map** → *“Just checking”* (*Even controleren*) (one sentence + “To” / “Naar” + “Your card stays as it is” / “Je kaart blijft zoals hij is”) → one plain duplicate question per conflict (*Skip · Save anyway* = *Overslaan · Toch bewaren*) → verified copy with **live progress** (*“12 of 240 done”*, polled from the journal) → *“Done!”* with **Safely eject card** (*Kaart veilig eruit halen*) and **Undo** (*Ongedaan maken*). Interrupted (card pulled, drive missing/full, failed copy) → pauses and resumes safely. |
 | **Drives** (*Schijven*) | Which drives/cards exist, online or not, free space, the drive plan (which years live on which drive, with sticker text like `A · 2024`). |
 | **Done today** (*Vandaag gedaan*) | A plain-language receipt of what Kiekbuddy did (ingested, undone, indexed, ejected, question written/handled). |
-| **Help** (*Hulp*) | One-sentence answers to seven questions with deterministic search, **“Do you have a question?”** (*Heb je een vraag?*) (writes the question down for the administrator — no immediate answer needed), the administrator’s name and **e-mail** contact (no phone number; “Email …” / “Mail …” opens the mail app), and a persistent **“I don't know”** (*Ik weet het niet*) chip on every screen. |
-| **Settings** (*Instellingen*; PIN) | Administrator settings behind an optional Argon2id-hashed PIN. **General** (*Algemeen*) includes the **Taal / Language** setting: switch the UI between English (default, `en`) and Dutch (`nl`); the choice is stored in the settings as `language: "en" | "nl"` and applies immediately. **Locations** (*Locaties*) is the simple three-step setup: 1) tick the drives that hold your photos (optionally per drive tick the top-level folders with photo counts), 2) pick the **destination drive** for new photos, 3) **“Which drive do you usually use to transfer photos?”** (*Welke schijf gebruik je meestal om over te zetten?*) selects the **ingest drive** you usually use to hand over new photos (or automatic: a card with DCIM). The ingest drive is stored by its **volume identity (GUID), never by drive letter** — a new portable drive that shifts letters changes nothing. One button — **“Save locations and count photos”** (*Locaties bewaren en foto's tellen*) — saves, sets autostart and indexes the ticked connected drives with per-drive progress. Also: **Questions from users** (*Vragen van gebruikers*; open questions, “Handled” / “Afgehandeld”, nav badge), the administrator’s name + **e-mail** for Help, slideshow timing, filmstrip, rescan per drive, PIN change, and **Log** (*Logboek*; last 200 lines + path). The year→drive plan from the inventory JSON still exists in the core (`kiekbuddy-core::planner`) as an advanced/legacy option but is no longer needed for setup. An **Updates** card shows the current version, checks GitHub Releases for a newer signed installer and installs it in place (library and settings untouched). |
+| **Help** (*Hulp*) | One-sentence answers to seven questions with deterministic search, **“Do you have a question?”** (*Heb je een vraag?*) (writes the question down for the administrator — no immediate answer needed); after saving, an **“E-mail this question to …”** (*Mail deze vraag naar …*) button opens the mail app with the question pre-filled for the administrator (when an e-mail address is set), so a question can actually reach them. The administrator’s name and **e-mail** contact (no phone number; “Email …” / “Mail …” opens the mail app), and a persistent **“I don't know”** (*Ik weet het niet*) chip on every screen. |
+| **Settings** (*Instellingen*; PIN) | Administrator settings behind an optional Argon2id-hashed PIN. The PIN card explains what the PIN does: it locks Settings so the client cannot change locations, settings or updates and cannot read or clear questions — a gate on the settings, not encryption (photos stay viewable). **General** (*Algemeen*) includes the **Taal / Language** setting: switch the UI between English (default, `en`) and Dutch (`nl`); the choice applies immediately and is saved with the next save of General or Locations (`language: "en" | "nl"`). **Locations** (*Locaties*) is the simple three-step setup: 1) tick the drives that hold your photos and choose per drive **Whole drive** or **Only chosen folders** — the folders are picked in a **file-browser-style tree** (lazy-loaded subfolders, checkboxes; selecting a parent folder includes its subfolders; nested paths like `Foto's/2024` are stored), 2) pick the **destination drive** for new photos, 3) **“Which drive do you usually use to transfer photos?”** (*Welke schijf gebruik je meestal om over te zetten?*) selects the **ingest drive** you usually use to hand over new photos (or automatic: a card with DCIM). The ingest drive is stored by its **volume identity (GUID), never by drive letter** — a new portable drive that shifts letters changes nothing. One button — **“Save locations and count photos”** (*Locaties bewaren en foto's tellen*) — saves, sets autostart and indexes the ticked connected drives one by one, with a live list showing **drive name, scope (whole drive / N chosen folders), progress (“Counting photos… 320 found”) and result (“Done: 3.204 photos found”)**. Also: **Questions from users** (*Vragen van gebruikers*; open questions, “Handled” / “Afgehandeld” updates the list immediately and shows inline errors if it fails, nav badge; questions live on this PC only and can be e-mailed from Help), the administrator’s name + **e-mail** for Help, slideshow timing, filmstrip, rescan per drive, PIN change, and **Log** (*Logboek*; last 200 lines + path). The year→drive plan from the inventory JSON still exists in the core (`kiekbuddy-core::planner`) as an advanced/legacy option but is no longer needed for setup. An **Updates** card shows the current version, checks GitHub Releases for a newer signed installer and installs it in place (library and settings untouched). |
 
 ### The rules the core enforces (not just the UI)
 
@@ -125,6 +125,13 @@ first use.
 - **PIN** is an administrator gate (4–8 digits, Argon2id, 5 wrong attempts → 60 s lock).
   *(Known limitation: commands are not yet tied to an unlocked session token;
   the webview UI only calls administrator commands after the PIN gate.)*
+- **Fast (re)scans.** Indexing runs in one transaction with `WAL` +
+  `synchronous=NORMAL` and cached prepared statements; files whose size and
+  mtime are unchanged since the last scan only get their `last_seen_at`/`missing`
+  flag touched — no EXIF parsing or hashing for unchanged photos, so rescanning
+  an already-indexed drive is near-instant. New/changed files are read once for
+  EXIF date/GPS and the partial hash. The folder browser lists only the
+  immediate subfolders on demand (no recursive counting while browsing).
 - **Bounded caches.** Photo thumbnails/previews live in a disposable disk cache
   capped at 3 GB (LRU prune back to ~85 %, run every 64 new images); the UI
   keeps at most 400 decoded images in memory (LRU).
@@ -190,7 +197,7 @@ thumbnailing never freezes the window.
 Prerequisites: Rust (stable), Node 22+.
 
 ```bash
-# 1. Core + fake-platform tests (62 + 2 unit + 8 end-to-end)
+# 1. Core + fake-platform tests (65 + 5 + 9 end-to-end)
 cargo test
 
 # 2. UI in a browser with the mock backend (full flows: gallery, viewer, ingest, undo, eject, PIN, questions, log…)
@@ -238,7 +245,7 @@ the index.
 
 ## Verified flows (automated)
 
-**Rust (`cargo test`)** — 72 tests:
+**Rust (`cargo test`)** — 79 tests:
 
 - planner: headroom rule, contiguous whole-year packing, overflow, unknown-date
   placement (most room, ties → later drive), labels; inventory → plan proposal;
@@ -246,6 +253,8 @@ the index.
   rejected), GPS extraction (N/S/E/W hemispheres, `(0,0)` discarded, invalid
   rejected) and coordinate formatting;
 - path safety: traversal attempts (`..`, absolute paths, drive prefixes) rejected;
+- folder browser (`browse_folders`): nested folder listing, symlink/traversal rejection;
+- rescanning skips unchanged files (EXIF/hash not re-read);
 - hashing partial/full, batch duplicate marking (only colliding files are fully
   hashed), exact-duplicate detection (colliding partial hash with different
   content must not match);
@@ -335,7 +344,8 @@ the alternatives scan were used as references for behaviour and architecture.
 | ![Home](docs/screenshots/home.png) My photos — library-first home with card strip (208 photos incl. 2 videos, Load more) | ![Viewer with GPS info](docs/screenshots/viewer-info-gps.png) Viewer + Info (location from EXIF) |
 | ![Card](docs/screenshots/wizard-card.png) Wizard — 242 photos on the card | ![Choose](docs/screenshots/wizard-choose.png) Wizard — virtualised pick grid |
 | ![Map step](docs/screenshots/wizard-map.png) Do you want to put these photos in a map? | ![Existing map](docs/screenshots/wizard-map-existing.png) Choose an existing map |
-| ![Locations](docs/screenshots/settings-locaties.png) Settings — Locations (3 steps) | ![Locations done](docs/screenshots/settings-locaties-after.png) Locations saved and counted |
+| ![Locations](docs/screenshots/settings-locaties.png) Settings — Locations (3 steps; whole drive or chosen folders) | ![Folder browser](docs/screenshots/settings-locations-tree.png) Settings — folder browser tree (Foto's › 2024) |
+| ![Locations done](docs/screenshots/settings-locaties-after.png) Locations saved and counted with scope + progress | |
 | ![Video](docs/screenshots/viewer-video.png) Viewer — playing a video | ![Questions](docs/screenshots/settings-questions.png) Settings — questions from users |
 | ![Log](docs/screenshots/settings-log.png) Settings — log | ![Help](docs/screenshots/help-question.png) Help — question + email |
 | ![Source picker](docs/screenshots/wizard-source.png) Choose the source (per import) | ![Confirm](docs/screenshots/wizard-confirm.png) Just checking |

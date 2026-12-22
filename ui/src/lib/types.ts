@@ -169,6 +169,13 @@ export interface FolderInfo {
   photo_count: number;
 }
 
+export interface FolderNode {
+  name: string;
+  /** `/`-separated path relative to the volume root. */
+  rel_path: string;
+  has_children: boolean;
+}
+
 export interface PhotoFilter {
   album_id?: number | null;
   volume_id?: string | null;
@@ -327,6 +334,7 @@ export interface Backend {
   find_similar_album(name: string): Promise<Album | null>;
   scan_volume(volume_id: string): Promise<ScanStats>;
   photo_folders(volume_id: string): Promise<FolderInfo[]>;
+  browse_folders(volume_id: string, rel_path?: string | null): Promise<FolderNode[]>;
   card_scan(volume_id: string): Promise<CardScan>;
   plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null): Promise<IngestPlan>;
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[]): Promise<Job>;

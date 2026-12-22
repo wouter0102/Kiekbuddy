@@ -798,3 +798,41 @@ fn simple_location_setup_destination_folders_and_card_reader() {
     // The destination drive B is still unplugged here → reported honestly.
     assert!(plan_other.is_err() || !plan_other.unwrap().can_start);
 }
+
+#[test]
+fn browse_folders_lists_nested_directories_and_rejects_traversal() {
+    let mut env = build_env();
+    env.svc.refresh_volumes().unwrap();
+
+    // Drive A contains Foto's/2024/2024-06/IMG_2024_DUP.JPG.
+    let top = env.svc.browse_folders("fake:A", None).unwrap();
+    assert_eq!(top.len(), 1, "{top:?}");
+    assert_eq!(top[0].name, "Foto's");
+    assert_eq!(top[0].rel_path, "Foto's");
+    assert!(top[0].has_children);
+
+    let year = env.svc.browse_folders("fake:A", Some("Foto's")).unwrap();
+    assert_eq!(year.len(), 1, "{year:?}");
+    assert_eq!(year[0].rel_path, "Foto's/2024");
+    assert!(year[0].has_children);
+
+    let month = env
+        .svc
+        .browse_folders("fake:A", Some("Foto's/2024"))
+        .unwrap();
+    assert_eq!(month.len(), 1, "{month:?}");
+    assert_eq!(month[0].name, "2024-06");
+    assert!(!month[0].has_children);
+
+    // Path traversal and unknown drives/folders are refused.
+    assert!(env.svc.browse_folders("fake:A", Some("../card")).is_err());
+    assert!(env
+        .svc
+        .browse_folders("fake:A", Some("Foto's/../../card"))
+        .is_err());
+    assert!(env.svc.browse_folders("fake:nope", None).is_err());
+    assert!(env
+        .svc
+        .browse_folders("fake:A", Some("bestaat niet"))
+        .is_err());
+}

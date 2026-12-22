@@ -1,6 +1,7 @@
 //! SQLite store: library index, albums, volumes, drive plan, job journal,
 //! settings and events. One connection guarded by the caller (`AppService`).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::types::Value;
@@ -142,6 +143,17 @@ CREATE TABLE IF NOT EXISTS questions(
   answer TEXT
 );
 "#;
+
+/// Minimal photo row used by the indexer to skip unchanged files quickly.
+#[derive(Debug, Clone)]
+pub struct ExistingPhoto {
+    pub id: i64,
+    pub size_bytes: u64,
+    pub mtime_ns: i64,
+    pub taken_local: Option<String>,
+    pub gps_lat: Option<f64>,
+    pub gps_lon: Option<f64>,
+}
 
 /// A question a user wrote down for the administrator. It is not
 /// there when it is asked; it is stored locally and shown in the PIN-protected
@@ -294,6 +306,9 @@ impl Store {
     fn init(&self) -> CoreResult<()> {
         // WAL for file databases; in-memory silently keeps its own journal mode.
         let _ = self.conn.pragma_update(None, "journal_mode", "WAL");
+        // NORMAL is safe with WAL and much faster for bulk indexing (thousands
+        // of upserts inside one transaction).
+        let _ = self.conn.pragma_update(None, "synchronous", "NORMAL");
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
         self.conn.execute_batch(SCHEMA)?;
         let version: i64 = self
@@ -496,7 +511,8 @@ impl Store {
             Some((lat, lon)) => (Some(lat), Some(lon)),
             None => (None, None),
         };
-        self.conn.execute(
+        // Prepared statement cache + RETURNING id (one round trip instead of two).
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO photos(volume_id, rel_path, rel_path_key, filename, ext, size_bytes, mtime_ns,
                                  taken_local, taken_year, taken_month, date_source, partial_hash,
                                  gps_lat, gps_lon, missing, first_seen_at, last_seen_at)
@@ -515,7 +531,10 @@ impl Store {
                 gps_lat = excluded.gps_lat,
                 gps_lon = excluded.gps_lon,
                 missing = 0,
-                last_seen_at = excluded.last_seen_at",
+                last_seen_at = excluded.last_seen_at
+             RETURNING id",
+        )?;
+        let id: i64 = stmt.query_row(
             params![
                 volume_id,
                 rel_path,
@@ -533,13 +552,45 @@ impl Store {
                 gps_lon,
                 seen_at
             ],
-        )?;
-        let id: i64 = self.conn.query_row(
-            "SELECT id FROM photos WHERE volume_id = ?1 AND rel_path_key = ?2",
-            params![volume_id, rel_key],
             |r| r.get(0),
         )?;
         Ok(id)
+    }
+
+    /// Cheap "seen again" update for an unchanged file during a rescan.
+    pub fn touch_photo_seen(&self, photo_id: i64, seen_at: &str) -> CoreResult<()> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("UPDATE photos SET last_seen_at = ?2, missing = 0 WHERE id = ?1")?;
+        stmt.execute(params![photo_id, seen_at])?;
+        Ok(())
+    }
+
+    /// Minimal per-photo data needed to skip unchanged files on a rescan.
+    pub fn photos_by_volume(&self, volume_id: &str) -> CoreResult<HashMap<String, ExistingPhoto>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, rel_path_key, size_bytes, mtime_ns, taken_local, gps_lat, gps_lon
+             FROM photos WHERE volume_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![volume_id], |r| {
+            Ok((
+                r.get::<_, String>(1)?,
+                ExistingPhoto {
+                    id: r.get(0)?,
+                    size_bytes: r.get::<_, i64>(2)? as u64,
+                    mtime_ns: r.get(3)?,
+                    taken_local: r.get(4)?,
+                    gps_lat: r.get(5)?,
+                    gps_lon: r.get(6)?,
+                },
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (key, photo) = row?;
+            out.insert(key, photo);
+        }
+        Ok(out)
     }
 
     /// Mark photos of `volume_id` not touched during the scan that started at

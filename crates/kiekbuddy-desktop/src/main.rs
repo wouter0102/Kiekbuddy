@@ -113,18 +113,46 @@ async fn find_similar_album(
     run_blocking(&state, move |s| s.find_similar_album(&name)).await
 }
 
+/// Count/index one drive. Emits `scan-progress` events (`{ volume_id, photos_seen }`)
+/// while walking so the Settings screen can show live progress.
 #[tauri::command(rename_all = "snake_case")]
-async fn scan_volume(state: State<'_, Shared>, volume_id: String) -> Result<ScanStats, WireError> {
-    run_blocking(&state, move |s| s.scan_volume(&volume_id)).await
+async fn scan_volume(
+    app: tauri::AppHandle,
+    state: State<'_, Shared>,
+    volume_id: String,
+) -> Result<ScanStats, WireError> {
+    run_blocking(&state, move |s| {
+        let event_volume = volume_id.clone();
+        s.scan_volume_with_progress(&volume_id, &mut |seen, _path| {
+            let _ = app.emit(
+                "scan-progress",
+                serde_json::json!({ "volume_id": event_volume, "photos_seen": seen }),
+            );
+        })
+    })
+    .await
 }
 
-/// Top-level folders on a drive that contain photos (for the location picker).
+/// Top-level folders on a drive that contain photos (legacy).
 #[tauri::command(rename_all = "snake_case")]
 async fn photo_folders(
     state: State<'_, Shared>,
     volume_id: String,
 ) -> Result<Vec<kiekbuddy_core::service::FolderInfo>, WireError> {
     run_blocking(&state, move |s| s.photo_folders(&volume_id)).await
+}
+
+/// Immediate subfolders of `rel_path` on a drive (folder browser in Locations).
+#[tauri::command(rename_all = "snake_case")]
+async fn browse_folders(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_path: Option<String>,
+) -> Result<Vec<kiekbuddy_core::service::FolderNode>, WireError> {
+    run_blocking(&state, move |s| {
+        s.browse_folders(&volume_id, rel_path.as_deref())
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -693,6 +721,7 @@ fn main() {
             find_similar_album,
             scan_volume,
             photo_folders,
+            browse_folders,
             photo_image,
             card_photo,
             card_thumb,

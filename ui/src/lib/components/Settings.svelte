@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import type { Backend, ConnectedVolume, FolderInfo, LibraryOverview, Question, Settings, UpdateInfo } from '../types';
+  import { onMount, onDestroy } from 'svelte';
+  import type { Backend, ConnectedVolume, LibraryOverview, Question, Settings, UpdateInfo } from '../types';
   import { formatGB, photoCount } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
-  import { t, localeTag, setLocale } from '../i18n.svelte';
+  import { t, localeTag, setLocale, getLocale } from '../i18n.svelte';
+  import { isTauri } from '../api';
+  import FolderTree from './FolderTree.svelte';
 
   let {
     backend,
@@ -79,14 +81,44 @@
   let formLoaded = $state(false);
 
   // Locations state
+  type LocMode = 'whole' | 'folders';
   let locVolumes = $state<string[]>([]);
   let locRoots = $state<Record<string, string[]>>({});
-  let locFolders = $state<Record<string, FolderInfo[] | 'loading' | 'error'>>({});
+  let locModes = $state<Record<string, LocMode>>({});
   let locDest = $state<string | null>(null);
   let locIngest = $state<string | null>(null);
   let locBusy = $state(false);
   let locStatus = $state<string | null>(null);
-  let scanList = $state<{ id: string; name: string; state: string }[]>([]);
+  let scanList = $state<{ id: string; name: string; scope: string; state: string }[]>([]);
+  let unlistenScan: (() => void) | null = null;
+
+  onMount(() => {
+    if (!isTauri()) return;
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ volume_id: string; photos_seen: number }>('scan-progress', (e) => {
+          const { volume_id, photos_seen } = e.payload;
+          if (!scanList.some((x) => x.id === volume_id)) return;
+          scanList = scanList.map((x) =>
+            x.id === volume_id
+              ? { ...x, state: t('settings.locStateProgress', { count: photoCount(photos_seen) }) }
+              : x
+          );
+        })
+      )
+      .then((un) => { unlistenScan = un; })
+      .catch(() => {});
+  });
+
+  onDestroy(() => {
+    if (unlistenScan) unlistenScan();
+  });
+
+  function modesFrom(volumes: string[], roots: Record<string, string[]>): Record<string, LocMode> {
+    const out: Record<string, LocMode> = {};
+    for (const id of volumes) out[id] = (roots[id]?.length ?? 0) > 0 ? 'folders' : 'whole';
+    return out;
+  }
 
   $effect(() => {
     if (settings && !formLoaded) {
@@ -101,6 +133,7 @@
       };
       locVolumes = [...form.index_volumes];
       locRoots = cloneRoots(form.index_roots_by_volume);
+      locModes = modesFrom(locVolumes, locRoots);
       locDest = form.destination_volume_id;
       locIngest = form.ingest_volume_id;
       formLoaded = true;
@@ -114,64 +147,52 @@
   function volName(cv: ConnectedVolume): string {
     return cv.volume.worker_name ?? cv.volume.label ?? t('common.driveFallback');
   }
+  function volNameById(id: string): string {
+    const cv = allVolumes.find((v) => v.volume.id === id);
+    return cv ? volName(cv) : t('common.driveFallback');
+  }
 
   function isIndexed(id: string): boolean {
     return locVolumes.includes(id);
   }
 
-  function folderList(id: string): FolderInfo[] {
-    const v = locFolders[id];
-    return Array.isArray(v) ? v : [];
+  function modeFor(id: string): LocMode {
+    return locModes[id] ?? ((locRoots[id]?.length ?? 0) > 0 ? 'folders' : 'whole');
   }
-
-  /** Chosen folders for a drive; empty selection means the whole drive. */
-  function selectedFolders(volId: string, list: FolderInfo[]): string[] {
-    const chosen = locRoots[volId] ?? [];
-    if (chosen.length === 0) return list.map((f) => f.rel_path);
-    return chosen;
+  function setMode(id: string, mode: LocMode) {
+    locModes = { ...locModes, [id]: mode };
+    if (mode === 'whole') locRoots = { ...locRoots, [id]: [] };
   }
-
-  async function loadFolders(volId: string) {
-    const cur = locFolders[volId];
-    if (cur && cur !== 'error') return;
-    locFolders = { ...locFolders, [volId]: 'loading' };
-    try {
-      const list = await backend.photo_folders(volId);
-      locFolders = { ...locFolders, [volId]: list };
-    } catch {
-      locFolders = { ...locFolders, [volId]: 'error' };
-    }
+  function setRoots(id: string, roots: string[]) {
+    locRoots = { ...locRoots, [id]: roots };
+    locModes = { ...locModes, [id]: 'folders' };
   }
-
-  // Load the folder chips of ticked, connected drives when the settings open.
-  $effect(() => {
-    if (unlocked && formLoaded) {
-      const vols = locVolumes;
-      const list = overview?.volumes ?? [];
-      for (const id of vols) {
-        const cv = list.find((v) => v.volume.id === id);
-        if (cv?.online) void loadFolders(id);
+  function scopeLabel(id: string): string {
+    if (modeFor(id) !== 'folders') return t('settings.locScopeWhole');
+    const n = (locRoots[id] ?? []).length;
+    return n === 1 ? t('settings.locScopeOne', { n }) : t('settings.locScopeMany', { n });
+  }
+  /** Roots to save; `missingFolderOn` is set when a drive is in folder mode with nothing ticked. */
+  function buildRoots(): { roots: Record<string, string[]>; missingFolderOn: string | null } {
+    const roots: Record<string, string[]> = {};
+    for (const id of locVolumes) {
+      if (modeFor(id) === 'folders') {
+        const r = locRoots[id] ?? [];
+        if (r.length === 0) return { roots, missingFolderOn: id };
+        roots[id] = [...r];
       }
     }
-  });
+    return { roots, missingFolderOn: null };
+  }
 
   function toggleIndex(id: string, on: boolean) {
     if (on) {
       if (!locVolumes.includes(id)) locVolumes = [...locVolumes, id];
       if (locRoots[id] === undefined) locRoots = { ...locRoots, [id]: [] };
-      void loadFolders(id);
+      if (locModes[id] === undefined) locModes = { ...locModes, [id]: 'whole' };
     } else {
       locVolumes = locVolumes.filter((x) => x !== id);
     }
-  }
-
-  function toggleFolder(volId: string, rel: string, list: FolderInfo[]) {
-    const all = list.map((f) => f.rel_path);
-    const cur = new Set(selectedFolders(volId, list));
-    if (cur.has(rel)) cur.delete(rel);
-    else cur.add(rel);
-    const next = all.filter((r) => cur.has(r));
-    locRoots = { ...locRoots, [volId]: next.length === all.length ? [] : next };
   }
 
   async function applyAutostart(enabled: boolean) {
@@ -185,16 +206,19 @@
   /** Save the three location choices, then index the ticked connected drives. */
   async function saveLocations() {
     if (locBusy) return;
+    const { roots, missingFolderOn } = buildRoots();
+    if (missingFolderOn) {
+      const msg = t('settings.locChooseFolderFirst', { name: volNameById(missingFolderOn) });
+      locStatus = msg;
+      toast(msg, 'warn', 6000);
+      return;
+    }
     locBusy = true;
     locStatus = null;
     try {
-      const roots: Record<string, string[]> = {};
-      for (const id of locVolumes) {
-        const r = locRoots[id] ?? [];
-        if (r.length > 0) roots[id] = [...r];
-      }
       const payload: Settings = {
         ...form,
+        language: getLocale(),
         index_volumes: [...locVolumes],
         index_roots_by_volume: roots,
         destination_volume_id: locDest || null,
@@ -209,12 +233,20 @@
         index_roots_by_volume: cloneRoots(saved.index_roots_by_volume),
         ingest_volume_id: saved.ingest_volume_id ?? null,
       };
+      locVolumes = [...saved.index_volumes];
+      locRoots = cloneRoots(saved.index_roots_by_volume);
+      locModes = { ...locModes, ...modesFrom(locVolumes, locRoots) };
       await applyAutostart(saved.autostart);
       await onChanged();
 
       // Index the ticked drives that are connected right now, one after another.
       const targets = (overview?.volumes ?? []).filter((v) => locVolumes.includes(v.volume.id) && v.online);
-      scanList = targets.map((v) => ({ id: v.volume.id, name: volName(v), state: t('settings.locStateWaiting') }));
+      scanList = targets.map((v) => ({
+        id: v.volume.id,
+        name: volName(v),
+        scope: scopeLabel(v.volume.id),
+        state: t('settings.locStateWaiting'),
+      }));
       let total = 0;
       let scanned = 0;
       let failed = 0;
@@ -232,7 +264,8 @@
         }
       }
       await onChanged();
-      locStatus = (scanned === 1 ? t('settings.locDoneOne', { count: photoCount(total) }) : t('settings.locDoneMany', { count: photoCount(total), n: scanned })) + (failed ? t('settings.locFailedSuffix', { n: failed }) : '');
+      const countLabel = photoCount(total);
+      locStatus = (scanned === 1 ? t('settings.locDoneOne', { count: countLabel }) : t('settings.locDoneMany', { count: countLabel, n: scanned })) + (failed ? t('settings.locFailedSuffix', { n: failed }) : '');
       toast(locStatus, failed ? 'warn' : 'success', 6000);
     } catch (e) {
       toast(errorMessage(e), 'err');
@@ -245,16 +278,26 @@
   let saving = $state(false);
 
   async function saveGeneral() {
+    if (saving) return;
+    const { roots, missingFolderOn } = buildRoots();
+    if (missingFolderOn) {
+      toast(t('settings.locChooseFolderFirst', { name: volNameById(missingFolderOn) }), 'warn', 6000);
+      return;
+    }
     saving = true;
     try {
       const saved = await backend.save_settings({
         ...form,
+        language: getLocale(),
         index_volumes: [...locVolumes],
-        index_roots_by_volume: cloneRoots(locRoots),
+        index_roots_by_volume: roots,
         destination_volume_id: locDest || null,
         ingest_volume_id: locIngest || null,
       });
-      form = { ...form, ...saved, index_roots_by_volume: cloneRoots(saved.index_roots_by_volume), index_volumes: [...saved.index_volumes], ingest_volume_id: saved.ingest_volume_id ?? null };
+      form = { ...form, ...saved, language: saved.language, index_roots_by_volume: cloneRoots(saved.index_roots_by_volume), index_volumes: [...saved.index_volumes], ingest_volume_id: saved.ingest_volume_id ?? null };
+      locVolumes = [...saved.index_volumes];
+      locRoots = cloneRoots(saved.index_roots_by_volume);
+      locModes = { ...locModes, ...modesFrom(locVolumes, locRoots) };
       await applyAutostart(saved.autostart);
       await onChanged();
       toast(t('settings.saved'), 'success');
@@ -302,14 +345,26 @@
     if (unlocked) void loadQuestions();
   });
 
+  let resolvingQuestionId = $state<number | null>(null);
+
   async function resolveQuestion(id: number) {
+    if (resolvingQuestionId !== null) return;
+    resolvingQuestionId = id;
+    questionsError = null;
     try {
       await backend.resolve_question(id, null);
+      // Optimistic update so the row disappears (or shows "handled") immediately.
+      questions = showResolved
+        ? questions.map((q) => (q.id === id ? { ...q, resolved_at: new Date().toISOString() } : q))
+        : questions.filter((q) => q.id !== id);
+      toast(t('settings.questionHandledToast'), 'success', 2500);
       await loadQuestions();
       await onChanged();
-      toast(t('settings.questionHandledToast'), 'success', 2500);
     } catch (e) {
-      toast(errorMessage(e), 'err');
+      questionsError = t('settings.questionsResolveFailed', { error: errorMessage(e) });
+      toast(questionsError, 'err', 6000);
+    } finally {
+      resolvingQuestionId = null;
     }
   }
 
@@ -472,27 +527,34 @@
           {#if isIndexed(cv.volume.id)}
             {#if !cv.online}
               <p class="small muted loc-hint">{t('settings.locOfflineHint')}</p>
-            {:else if locFolders[cv.volume.id] === 'loading'}
-              <p class="small muted loc-hint"><span class="spinner"></span> {t('settings.locFoldersLoading')}</p>
-            {:else if locFolders[cv.volume.id] === 'error'}
-              <p class="small muted loc-hint">{t('settings.locFoldersError')}</p>
-            {:else if folderList(cv.volume.id).length > 0}
-              {@const list = folderList(cv.volume.id)}
+            {:else}
               <div class="loc-hint">
-                <span class="small muted">{t('settings.locFoldersLabel')}</span>
-                <div class="row wrap gap-sm" style="margin-top: 4px">
-                  {#each list as f (f.rel_path)}
-                    <button
-                      type="button"
-                      class="chip folder-chip"
-                      class:active={selectedFolders(cv.volume.id, list).includes(f.rel_path)}
-                      aria-pressed={selectedFolders(cv.volume.id, list).includes(f.rel_path)}
-                      onclick={() => toggleFolder(cv.volume.id, f.rel_path, list)}
-                    >
-                      {f.rel_path} <span class="count">{f.photo_count}</span>
-                    </button>
-                  {/each}
+                <div class="row wrap gap-sm" role="group" aria-label={t('settings.locFoldersTreeAria')}>
+                  <button
+                    type="button"
+                    class="chip"
+                    class:active={modeFor(cv.volume.id) === 'whole'}
+                    aria-pressed={modeFor(cv.volume.id) === 'whole'}
+                    onclick={() => setMode(cv.volume.id, 'whole')}
+                  >{t('settings.locWhole')}</button>
+                  <button
+                    type="button"
+                    class="chip"
+                    class:active={modeFor(cv.volume.id) === 'folders'}
+                    aria-pressed={modeFor(cv.volume.id) === 'folders'}
+                    onclick={() => setMode(cv.volume.id, 'folders')}
+                  >{t('settings.locOnlyFolders')}</button>
                 </div>
+                {#if modeFor(cv.volume.id) === 'folders'}
+                  <FolderTree
+                    backend={backend}
+                    volumeId={cv.volume.id}
+                    roots={locRoots[cv.volume.id] ?? []}
+                    onchange={(roots) => setRoots(cv.volume.id, roots)}
+                  />
+                {:else}
+                  <p class="small muted" style="margin: 8px 0 0">{t('settings.locWholeNote')}</p>
+                {/if}
               </div>
             {/if}
           {/if}
@@ -533,9 +595,9 @@
         {#if locDest === null && locVolumes.length > 0}<span class="small muted">{t('settings.locChooseDestHint')}</span>{/if}
       </div>
       {#if scanList.length > 0}
-        <ul class="list-reset scan-list">
+        <ul class="list-reset scan-list" aria-live="polite">
           {#each scanList as s (s.id)}
-            <li class="row gap-sm"><strong>{s.name}</strong><span class="small muted">{s.state}</span></li>
+            <li class="row gap-sm wrap"><strong>{s.name}</strong><span class="small muted">{s.scope}</span><span class="small">{s.state}</span></li>
           {/each}
         </ul>
       {/if}
@@ -567,7 +629,10 @@
             <div class="small muted">{qTime(q.created_at)}{q.context ? ` · ${contextLabel(q.context)}` : ''}{#if q.resolved_at} · {t('settings.questionsHandled')}{/if}</div>
           </div>
           {#if !q.resolved_at}
-            <button class="btn btn-secondary btn-sm" onclick={() => resolveQuestion(q.id)}>{t('settings.questionsResolve')}</button>
+            <button class="btn btn-secondary btn-sm" disabled={resolvingQuestionId === q.id} onclick={() => resolveQuestion(q.id)}>
+              {#if resolvingQuestionId === q.id}<span class="spinner"></span>{/if}
+              {t('settings.questionsResolve')}
+            </button>
           {/if}
         </div>
       {/each}
