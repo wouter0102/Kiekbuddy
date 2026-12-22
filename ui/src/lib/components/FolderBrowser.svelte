@@ -333,8 +333,9 @@
     color: var(--ink); font: inherit; transition: border-color 120ms ease, background 120ms ease;
   }
   .folder-row:hover, .folder-row:focus-visible {
-    border-color: var(--primary); background: var(--primary-soft); outline: none;
+    border-color: var(--primary); background: var(--primary-soft);
   }
+  .folder-row:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
   .folder-icon { font-size: 24px; flex: 0 0 auto; }
   .folder-main { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
   .folder-name { font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
@@ -346,7 +347,8 @@
     font-weight: 600; padding: 6px 8px; border-radius: 8px; cursor: pointer;
     text-decoration: underline; text-underline-offset: 2px; min-height: 40px;
   }
-  .crumb:hover, .crumb:focus-visible { background: var(--primary-soft); outline: none; }
+  .crumb:hover, .crumb:focus-visible { background: var(--primary-soft); }
+  .crumb:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
   .crumb.current { color: var(--ink); text-decoration: none; cursor: default; }
   .crumb-sep { color: var(--muted); }
   .folder-heading { margin: 0; font-size: 21px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }

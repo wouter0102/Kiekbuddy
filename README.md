@@ -335,6 +335,16 @@ See `docs/PLAN.md` for the full product rationale, the alternatives scan
 (Lap, AlbumCraft, Trove, PhotoStructure, digiKam, Immich/PhotoPrism…) and the
 design notes.
 
+## Accessibility
+
+Kiekbuddy targets **WCAG 2.2 AA** (plus EN 301 549 for desktop apps). An
+automated axe-core audit of the main flows reports 0 WCAG A/AA violations, and
+keyboard dialog focus management, contrast, reduced motion, live regions and
+both languages are implemented. Formal certification and screen-reader testing
+are still pending; see [`docs/ACCESSIBILITY.md`](docs/ACCESSIBILITY.md) for the
+current status, implemented measures and known limitations (including video
+captions and zoom/reflow testing).
+
 ## License
 
 MIT (see `LICENSE`). No code was copied from GPL projects; the OSS projects in

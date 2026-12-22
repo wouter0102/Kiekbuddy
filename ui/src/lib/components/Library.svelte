@@ -402,7 +402,7 @@
       </div>
     {/if}
 
-    <div class="album-row" aria-label={t('library.mapsAria')}>
+    <div class="album-row" role="group" aria-label={t('library.mapsAria')}>
       <button class="album-tile" class:active={albumId === null} onclick={() => (albumId = null)}>{t('library.allMaps')}</button>
       {#each albums as a (a.id)}
         <button class="album-tile" class:active={albumId === a.id} onclick={() => (albumId = albumId === a.id ? null : a.id)}>

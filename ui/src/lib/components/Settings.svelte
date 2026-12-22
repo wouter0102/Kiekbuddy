@@ -481,9 +481,9 @@
   <div class="card pin-card" style="max-width: 460px; margin: 0 auto">
     <h2>{t('settings.pinGateTitle')}</h2>
     <p class="muted small">{t('settings.pinGateSub')}</p>
-    <div class="pin-dots" aria-label={t('settings.pinDotsAria', { n: pinInput.length })}>
+    <div class="pin-dots" role="status" aria-live="polite" aria-label={t('settings.pinDotsAria', { n: pinInput.length })}>
       {#each Array(8) as _, i}
-        <div class="pin-dot">{i < pinInput.length ? '●' : ''}</div>
+        <div class="pin-dot" aria-hidden="true">{i < pinInput.length ? '●' : ''}</div>
       {/each}
     </div>
     {#if pinError}<p class="callout err" role="alert" style="margin: 12px 0 0">{pinError}</p>{/if}
@@ -765,7 +765,7 @@
         <button class="btn btn-secondary" onclick={loadLog}>{logOpen ? t('settings.logHide') : t('settings.logShow')}</button>
         {#if logPath}<span class="small muted" style="overflow-wrap: anywhere">{logPath}</span>{/if}
       </div>
-      {#if logOpen}<pre class="log-box" aria-label={t('settings.logAria')}>{logText || t('settings.logEmpty')}</pre>{/if}
+      {#if logOpen}<pre class="log-box" role="region" tabindex="0" aria-label={t('settings.logAria')}>{logText || t('settings.logEmpty')}</pre>{/if}
     </section>
   </div>
 {/if}

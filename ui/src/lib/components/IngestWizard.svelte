@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import type { Album, Backend, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
   import CardThumb from './CardThumb.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
   import { photoCount, formatBytes, formatDate, formatMonth, formatGB } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localizeError } from '../i18n.svelte';
+  import { enterDialog, trapTabKey } from '../a11y';
 
   let {
     backend,
@@ -28,6 +29,25 @@
 
   let step = $state<Step>('scanning');
   let activeId = $state<string | null>(initialVolumeId);
+  let dialogEl = $state<HTMLElement | null>(null);
+  let restoreFocus: (() => void) | null = null;
+
+  onMount(() => {
+    restoreFocus = enterDialog(dialogEl);
+  });
+
+  onDestroy(() => {
+    restoreFocus?.();
+  });
+
+  function onDialogKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && canLeave) {
+      e.preventDefault();
+      void finish();
+      return;
+    }
+    if (e.key === 'Tab') trapTabKey(e, dialogEl);
+  }
 
   // Reads the source drive from state (non-null once a source was chosen).
   function sourceId(): string {
@@ -489,8 +509,10 @@
   }
 </script>
 
+<svelte:window onkeydown={onDialogKey} />
+
 <div class="overlay">
-  <div class="wizard" role="dialog" aria-modal="true" aria-label={t('wizard.aria')}>
+  <div class="wizard" bind:this={dialogEl} tabindex="-1" role="dialog" aria-modal="true" aria-label={t('wizard.aria')}>
     <div class="wizard-head">
       <div class="wizard-steps" aria-hidden="true">
         {#each Array(DOT_COUNT) as _, i}
@@ -871,7 +893,8 @@
   @media (max-width: 980px) and (min-width: 761px) { .choice-list { grid-template-columns: repeat(2, 1fr); } }
   .source-list { display: flex; flex-direction: column; gap: 10px; }
   .source-row { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 14px 16px; border-radius: 14px; border: 2px solid var(--line, #e3ded3); background: var(--surface, #fff); cursor: pointer; font: inherit; color: inherit; }
-  .source-row:hover, .source-row:focus-visible { border-color: var(--primary, #2f6f73); outline: none; }
+  .source-row:hover, .source-row:focus-visible { border-color: var(--primary, #2f6f73); }
+  .source-row:focus-visible { outline: 3px solid var(--focus, #1d4ed8); outline-offset: 2px; }
   .source-icon { font-size: 26px; width: 40px; text-align: center; flex: none; }
   .source-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
   .source-main strong { font-size: 18px; }

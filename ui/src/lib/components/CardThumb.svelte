@@ -59,12 +59,12 @@
   {#if src}
     <img {src} {alt} draggable="false" />
   {:else}
-    <div class="ph" role="img" aria-label={alt || (video ? t('library.videoBadge') : t('common.noDate'))}>{failed ? (video ? '▶' : '🖼') : '…'}</div>
+    <div class="ph" role="img" aria-label={alt || (failed ? (video ? t('library.videoBadge') : t('common.loading')) : t('common.loading'))}>{failed ? (video ? '▶' : '🖼') : '…'}</div>
   {/if}
 </div>
 
 <style>
   .thumb { width: 100%; height: 100%; }
   img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .ph { width: 100%; height: 100%; display: grid; place-items: center; background: #e9e5db; color: #8a8478; font-size: 26px; }
+  .ph { width: 100%; height: 100%; display: grid; place-items: center; background: #e9e5db; color: var(--muted, #5a6670); font-size: 26px; }
 </style>

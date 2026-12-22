@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import type { Backend, LibraryItem, Settings } from '../types';
   import { getPhotoImage, peekPhotoImage } from '../state/images';
   import { formatDate, formatDateTime, formatCoords, hasGps, osmUrl, photoCount, isVideoExt, formatBytes, formatName, isRawExt, isHeicExt } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t } from '../i18n.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
+  import { enterDialog, trapTabKey } from '../a11y';
 
   let {
     backend,
@@ -47,6 +48,9 @@
   let preloadToken = 0;
 
   // drag-to-pan state
+  let dialogEl = $state<HTMLElement | null>(null);
+  let restoreFocus: (() => void) | null = null;
+
   let dragging = $state(false);
   let dragStartX = 0;
   let dragStartY = 0;
@@ -373,6 +377,10 @@
   function onKey(e: KeyboardEvent) {
     const el = e.target as HTMLElement | null;
     if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
+    if (e.key === 'Tab') {
+      trapTabKey(e, dialogEl);
+      return;
+    }
     switch (e.key) {
       case 'ArrowRight':
         e.preventDefault();
@@ -422,10 +430,15 @@
     }
   }
 
+  onMount(() => {
+    restoreFocus = enterDialog(dialogEl);
+  });
+
   onDestroy(() => {
     if (controlsTimer) clearTimeout(controlsTimer);
     if (lastVideoUrl) URL.revokeObjectURL(lastVideoUrl);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    restoreFocus?.();
   });
 </script>
 
@@ -438,6 +451,8 @@
 
 <div
   class="viewer"
+  bind:this={dialogEl}
+  tabindex="-1"
   class:slideshow={slideshow}
   class:show-controls={showControls}
   class:hide-cursor={slideshow && !showControls}
@@ -540,7 +555,7 @@
     {/if}
 
     {#if settings?.viewer_filmstrip && !slideshow && total > 1}
-      <div class="filmstrip" aria-label={t('viewer.filmstripAria')}>
+      <div class="filmstrip" role="group" aria-label={t('viewer.filmstripAria')}>
         {#each filmstripEntries as { it, i } (it.photo.id)}
           <button class="film-thumb" class:active={i === index} onclick={() => goTo(i)} aria-label={t('viewer.goToPhoto', { n: i + 1 })}>
             <PhotoThumb {backend} photoId={it.photo.id} tier="thumb" alt="" ext={it.photo.ext} />
@@ -616,7 +631,7 @@
   .viewer-message { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--viewer-ink); text-align: center; padding: 24px; max-width: 520px; }
   .viewer-message p { font-size: 20px; margin: 0; }
   .viewer-image-wrap img { transition: transform 120ms ease; }
-  .viewer-video { max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: 8px; background: #000; box-shadow: 0 10px 50px rgba(0, 0, 0, 0.5); outline: none; }
+  .viewer-video { max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: 8px; background: #000; box-shadow: 0 10px 50px rgba(0, 0, 0, 0.5); }
   .viewer-image-wrap.zoomed img { transition: none; }
   .filmstrip { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); z-index: 4; display: flex; gap: 6px; max-width: 72%; overflow-x: auto; padding: 6px 8px; background: rgba(19,23,26,0.72); border-radius: 12px; }
   .film-thumb { flex: 0 0 auto; width: 62px; height: 46px; border-radius: 8px; overflow: hidden; padding: 0; border: 2px solid transparent; background: #222; cursor: pointer; opacity: 0.65; }

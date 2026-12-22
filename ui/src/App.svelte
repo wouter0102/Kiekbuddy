@@ -165,20 +165,20 @@
     <p style="margin-top: 14px">{t('app.loading')}</p>
   </div>
 {:else}
-  <div class="app">
+  <div class="app" inert={viewer || wizardOpen ? true : undefined} aria-hidden={viewer || wizardOpen ? 'true' : undefined}>
     <header class="topbar">
       <button class="brand" onclick={() => go('home')} aria-label={t('app.brandAria')}>
         <span class="brand-mark" aria-hidden="true">▣</span>
         <span>Kiekbuddy</span>
       </button>
       <nav class="nav" aria-label={t('app.nav.main')}>
-        <button class="nav-btn" class:active={route === 'home'} onclick={() => go('home')}>{t('app.nav.photos')}</button>
-        <button class="nav-btn" class:active={route === 'drives'} onclick={() => go('drives')}>{t('app.nav.drives')}</button>
-        <button class="nav-btn" class:active={route === 'help'} onclick={() => go('help')}>{t('app.nav.help')}</button>
+        <button class="nav-btn" class:active={route === 'home'} aria-current={route === 'home' ? 'page' : undefined} onclick={() => go('home')}>{t('app.nav.photos')}</button>
+        <button class="nav-btn" class:active={route === 'drives'} aria-current={route === 'drives' ? 'page' : undefined} onclick={() => go('drives')}>{t('app.nav.drives')}</button>
+        <button class="nav-btn" class:active={route === 'help'} aria-current={route === 'help' ? 'page' : undefined} onclick={() => go('help')}>{t('app.nav.help')}</button>
       </nav>
       <div class="topbar-right">
-        <button class="nav-btn" class:active={route === 'history'} onclick={() => go('history')} title={t('app.nav.history')}>📋 {t('app.nav.history')}</button>
-        <button class="nav-btn" class:active={route === 'settings'} onclick={() => go('settings')} title={t('app.nav.settingsTitle')}>
+        <button class="nav-btn" class:active={route === 'history'} aria-current={route === 'history' ? 'page' : undefined} onclick={() => go('history')} title={t('app.nav.history')}>📋 {t('app.nav.history')}</button>
+        <button class="nav-btn" class:active={route === 'settings'} aria-current={route === 'settings' ? 'page' : undefined} onclick={() => go('settings')} title={t('app.nav.settingsTitle')}>
           ⚙ {t('app.nav.settings')}{#if overview && overview.open_questions > 0}<span class="badge warn" style="margin-left: 6px" title={t('app.nav.openQuestions')}>{overview.open_questions}</span>{/if}
         </button>
       </div>

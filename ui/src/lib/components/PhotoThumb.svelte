@@ -66,13 +66,13 @@
   {:else if failed}
     <div class="ph failed" role="img" aria-label={alt || failedLabel}>{failedLabel}</div>
   {:else}
-    <div class="ph" role="img" aria-label={alt || t('library.tileOpenAria', { filename: '', date: '' })}>…</div>
+    <div class="ph" role="img" aria-label={alt || t('common.loading')}>…</div>
   {/if}
 </div>
 
 <style>
   .thumb { width: 100%; height: 100%; }
   img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .ph { width: 100%; height: 100%; display: grid; place-items: center; background: #e9e5db; color: #8a8478; font-size: 30px; }
+  .ph { width: 100%; height: 100%; display: grid; place-items: center; background: #e9e5db; color: var(--muted, #5a6670); font-size: 30px; }
   .ph.failed { font-size: 14px; font-weight: 700; letter-spacing: 0.04em; padding: 4px; text-align: center; }
 </style>
