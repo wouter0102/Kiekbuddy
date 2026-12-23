@@ -194,6 +194,33 @@ fn approve_plan(env: &mut Env) {
 }
 
 #[test]
+fn removable_hdd_with_dcim_is_a_normal_drive_once_configured() {
+    let mut env = build_env();
+    // The fake card volume has a DCIM folder, so initially it looks like a card.
+    let before = env.svc.refresh_volumes().unwrap();
+    let card = before.iter().find(|v| v.volume.id == "fake:card").unwrap();
+    assert!(card.looks_like_card);
+    // Used as a destination/library drive, an external (removable) HDD must
+    // stop being treated as a camera card.
+    let mut settings = env.svc.settings().unwrap();
+    settings.destination_volume_id = Some("fake:card".into());
+    settings.index_volumes.push("fake:card".into());
+    env.svc.save_settings(&settings).unwrap();
+    let after = env.svc.refresh_volumes().unwrap();
+    let hdd = after.iter().find(|v| v.volume.id == "fake:card").unwrap();
+    assert!(
+        !hdd.looks_like_card,
+        "configured external drive must stay a normal drive"
+    );
+    // Its photo folders remain usable as a destination.
+    let plan = env
+        .svc
+        .plan_ingest_to("fake:A", None, None, Some("fake:card"))
+        .unwrap();
+    assert!(plan.can_start || !plan.issues.iter().any(|i| i.code == "drive_missing"));
+}
+
+#[test]
 fn detached_scan_on_separate_wal_connection_is_visible_to_service() {
     let dir = tempfile::tempdir().unwrap();
     let drive = dir.path().join("drive");

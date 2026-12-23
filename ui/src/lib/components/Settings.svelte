@@ -570,7 +570,7 @@
             <option value={null}>{t('settings.locAuto')}</option>
             {#each ingestOptions as cv (cv.volume.id)}
               <option value={cv.volume.id}>
-                {volName(cv)}{#if cv.volume.last_letter} ({cv.volume.last_letter}:){/if}{cv.looks_like_card ? ` · ${t('settings.locKindCard')}` : cv.volume.is_removable ? ` · ${t('settings.locKindRemovable')}` : ` · ${t('settings.locKindDrive')}`}
+                {volName(cv)}{#if cv.volume.last_letter} ({cv.volume.last_letter}:){/if}{cv.looks_like_card ? ` · ${t('settings.locKindCard')}` : ` · ${t('settings.locKindDrive')}`}
               </option>
             {/each}
           </select>

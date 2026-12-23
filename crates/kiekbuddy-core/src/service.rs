@@ -427,11 +427,25 @@ impl AppService {
             .collect();
 
         let mut changed = false;
+        // External USB hard drives can report themselves as "removable" and
+        // may contain a DCIM backup folder. Once a drive is configured as a
+        // library/destination drive it must behave as a normal photo drive,
+        // not as a camera card.
+        let configured = self.store.get_settings().ok();
+        let dest_id = configured
+            .as_ref()
+            .and_then(|s| s.destination_volume_id.clone());
+        let indexed_ids: HashSet<String> = configured
+            .as_ref()
+            .map(|s| s.index_volumes.iter().cloned().collect())
+            .unwrap_or_default();
         for m in &mounted {
             // In-memory state first: a card/drive is visible to the wizard even
             // if persisting its row has to wait for the write lock.
             self.roots.insert(m.id.clone(), m.root.clone());
-            if m.looks_like_card {
+            let is_configured_drive =
+                dest_id.as_deref() == Some(m.id.as_str()) || indexed_ids.contains(&m.id);
+            if m.looks_like_card && !is_configured_drive {
                 self.card_like.insert(m.id.clone());
             }
             online_ids.insert(m.id.clone());

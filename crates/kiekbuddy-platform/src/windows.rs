@@ -246,10 +246,12 @@ fn probe_volume(
     };
 
     let root_path = PathBuf::from(root);
-    // A camera card is removable media with a DCIM folder. External hard
-    // drives/SSDs are often fixed disks (even if they contain a DCIM
-    // backup folder) and must stay normal photo/destination drives.
-    let looks_like_card = is_removable && !is_remote && root_path.join("DCIM").is_dir();
+    // Camera-card hint: a DCIM folder at the root. The Windows "removable"
+    // flag is NOT used here: many external USB hard drives report themselves
+    // as removable while being used as a permanent photo drive. The service
+    // additionally ignores this hint for drives configured as library or
+    // destination drives.
+    let looks_like_card = !is_remote && root_path.join("DCIM").is_dir();
     Some(MountedVolume {
         id,
         serial: Some(format!("{serial:08X}")),

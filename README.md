@@ -102,9 +102,11 @@ A 2,000-photo holiday import stays responsive because:
   photos** shows a calm “Counting photos — …” strip, and reopening **Settings**
   shows the same per-drive list (waiting / counting / done / failed) instead of
   an empty screen. All connected drives — including external USB hard drives
-  that contain a `DCIM` backup folder — appear in Locations (index folders,
-  destination, transfer drive) and in the wizard; only removable media with
-  `DCIM` is treated as a camera card.
+  that Windows calls “removable” and that contain a `DCIM` backup folder — appear
+  as normal drives in Locations (index folders, destination, transfer drive),
+  Drives and the wizard. Windows' removable-media flag is not used to label,
+  rank or exclude drives; only a drive with a `DCIM` folder that is **not**
+  configured as a library/destination drive is treated as a camera card.
 - **The library grid is windowed (virtualised)**: only the month headers and
   rows near the viewport are mounted (typically 13–20 DOM tiles regardless of
   library size) inside a positioned spacer, so scrolling never accumulates

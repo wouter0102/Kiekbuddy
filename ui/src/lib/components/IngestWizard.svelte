@@ -63,7 +63,7 @@
     const pool = withoutDest.length > 0 ? withoutDest : online;
     const ingestId = settings?.ingest_volume_id;
     const rank = (v: ConnectedVolume) =>
-      v.volume.id === ingestId ? 0 : v.looks_like_card ? 1 : v.volume.is_removable ? 2 : 3;
+      v.volume.id === ingestId ? 0 : v.looks_like_card ? 2 : 1;
     return [...pool].sort(
       (a, b) => rank(a) - rank(b) || (a.volume.last_letter ?? 'Z').localeCompare(b.volume.last_letter ?? 'Z')
     );
@@ -73,7 +73,7 @@
     const online = volumes.filter((v) => v.online && v.volume.id !== activeId);
     const pref = settings?.destination_volume_id;
     const rank = (v: ConnectedVolume) =>
-      v.volume.id === pref ? 0 : v.looks_like_card ? 3 : v.volume.is_removable ? 2 : 1;
+      v.volume.id === pref ? 0 : v.looks_like_card ? 2 : 1;
     return [...online].sort((a, b) => {
       const ra = rank(a);
       const rb = rank(b);
@@ -97,11 +97,9 @@
     return `${name}${cv.volume.last_letter ? ` (${cv.volume.last_letter}:)` : ''}`;
   }
   function sourceKind(cv: ConnectedVolume): string {
-    return cv.looks_like_card
-      ? t('wizard.sourceKindCard')
-      : cv.volume.is_removable
-        ? t('wizard.sourceKindRemovable')
-        : t('wizard.sourceKindDrive');
+    // Every normal drive (internal or external/removable hardware) is simply a
+    // drive; only a camera card with DCIM gets the card/new-photos treatment.
+    return cv.looks_like_card ? t('wizard.sourceKindCard') : t('wizard.sourceKindDrive');
   }
   /** Localized explanation of a plan issue (from `code` + `detail`). */
   function issueText(issue: PlanIssue): string {
@@ -427,7 +425,7 @@
             {#each sourceCandidates as cv (cv.volume.id)}
               {@const isIngest = settings?.ingest_volume_id === cv.volume.id}
               <button class="source-row" onclick={() => chooseSource(cv.volume.id)}>
-                <span class="source-icon" aria-hidden="true">{cv.looks_like_card ? '💳' : cv.volume.is_removable ? '💾' : '🖴'}</span>
+                <span class="source-icon" aria-hidden="true">{cv.looks_like_card ? '💳' : '🖴'}</span>
                 <span class="source-main">
                   <strong>{sourceLabel(cv)}</strong>
                   <span class="small muted">
