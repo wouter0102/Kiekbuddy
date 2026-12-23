@@ -363,7 +363,7 @@ fn default_true() -> bool {
     true
 }
 fn default_inbox_name() -> String {
-    "Nieuwe foto's".to_string()
+    "New photos".to_string()
 }
 
 impl Default for Settings {

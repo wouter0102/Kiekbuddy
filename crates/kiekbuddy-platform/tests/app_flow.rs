@@ -194,6 +194,28 @@ fn approve_plan(env: &mut Env) {
 }
 
 #[test]
+fn wizard_can_choose_destination_per_import_without_settings_default() {
+    let env = build_env();
+    // No destination in settings and no legacy plan: explicit wizard choice works.
+    assert!(env.svc.settings().unwrap().destination_volume_id.is_none());
+    let plan = env
+        .svc
+        .plan_ingest_to("fake:card", None, None, Some("fake:B"))
+        .unwrap();
+    assert!(plan.can_start, "{:?}", plan.issues);
+    assert_eq!(plan.target_summary, "Schijf B");
+    assert!(plan.issues.is_empty());
+
+    // A missing destination is reported as a blocking issue, not a crash.
+    let bad = env
+        .svc
+        .plan_ingest_to("fake:card", None, None, Some("fake:nope"))
+        .unwrap();
+    assert!(!bad.can_start);
+    assert!(bad.issues.iter().any(|i| i.code == "drive_missing"));
+}
+
+#[test]
 fn full_ingest_flow_with_duplicates_conflicts_and_undo() {
     let mut env = build_env();
     approve_plan(&mut env);

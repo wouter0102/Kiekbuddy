@@ -299,9 +299,15 @@ async fn plan_ingest(
     volume_id: String,
     selected: Option<Vec<String>>,
     album_id: Option<i64>,
+    destination_volume_id: Option<String>,
 ) -> Result<IngestPlan, WireError> {
     run_blocking(&state, move |s| {
-        s.plan_ingest(&volume_id, selected.as_deref(), album_id)
+        s.plan_ingest_to(
+            &volume_id,
+            selected.as_deref(),
+            album_id,
+            destination_volume_id.as_deref(),
+        )
     })
     .await
 }
@@ -312,10 +318,17 @@ async fn start_ingest(
     volume_id: String,
     selected: Option<Vec<String>>,
     album_id: Option<i64>,
+    destination_volume_id: Option<String>,
     keep_duplicates: Vec<String>,
 ) -> Result<Job, WireError> {
     run_blocking(&state, move |s| {
-        s.start_ingest(&volume_id, selected.as_deref(), album_id, &keep_duplicates)
+        s.start_ingest_to(
+            &volume_id,
+            selected.as_deref(),
+            album_id,
+            destination_volume_id.as_deref(),
+            &keep_duplicates,
+        )
     })
     .await
 }

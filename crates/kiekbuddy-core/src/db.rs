@@ -404,6 +404,17 @@ impl Store {
                 Ok(mut s) => {
                     s.slideshow_seconds = s.slideshow_seconds.clamp(3, 10);
                     s.language = Self::normalize_language(&s.language);
+                    // Keep the built-in inbox default localized (English default).
+                    if s.inbox_name.trim().is_empty()
+                        || s.inbox_name == "Nieuwe foto's"
+                        || s.inbox_name == "New photos"
+                    {
+                        s.inbox_name = if s.language == "nl" {
+                            "Nieuwe foto's".to_string()
+                        } else {
+                            "New photos".to_string()
+                        };
+                    }
                     Ok(s)
                 }
                 Err(_) => Ok(Settings::default()),

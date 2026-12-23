@@ -70,12 +70,26 @@
       (a, b) => rank(a) - rank(b) || (a.volume.last_letter ?? 'Z').localeCompare(b.volume.last_letter ?? 'Z')
     );
   });
-  let destInfo = $derived.by(() => {
-    const d = volumes.find((v) => v.volume.id === settings?.destination_volume_id);
-    if (!d) return null;
-    const name = d.volume.worker_name ?? d.volume.label ?? t('common.driveFallback');
-    return `${name}${d.volume.last_letter ? ` (${d.volume.last_letter}:)` : ''}`;
+  let destinationId = $state<string | null>(null);
+  let destinationChoices = $derived.by<ConnectedVolume[]>(() => {
+    const online = volumes.filter((v) => v.online && v.volume.id !== activeId);
+    const pref = settings?.destination_volume_id;
+    const rank = (v: ConnectedVolume) =>
+      v.volume.id === pref ? 0 : v.looks_like_card ? 3 : v.volume.is_removable ? 2 : 1;
+    return [...online].sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      return sourceLabel(a).localeCompare(sourceLabel(b));
+    });
   });
+  function defaultDestination(source: string): string | null {
+    const choices = volumes.filter((v) => v.online && v.volume.id !== source);
+    const pref = settings?.destination_volume_id;
+    if (pref && choices.some((v) => v.volume.id === pref)) return pref;
+    if (choices.length === 1) return choices[0].volume.id;
+    return null;
+  }
   function chooseSource(id: string) {
     activeId = id;
     void load(id);
@@ -234,6 +248,7 @@
 
   async function load(id: string) {
     activeId = id;
+    destinationId = defaultDestination(id);
     step = 'scanning';
     scanError = null;
     scan = null;
@@ -369,7 +384,7 @@
     planLoading = true;
     planError = null;
     try {
-      plan = await backend.plan_ingest(sourceId(), [...selected], albumId);
+      plan = await backend.plan_ingest(sourceId(), [...selected], albumId, destinationId);
       conflictIdx = 0;
       keepDups = [];
       step = 'confirm';
@@ -409,7 +424,7 @@
     step = 'copying';
     jobBusy = true;
     try {
-      const job = await backend.start_ingest(sourceId(), [...selected], albumId, keepDups);
+      const job = await backend.start_ingest(sourceId(), [...selected], albumId, keepDups, destinationId);
       jobId = job.id;
       await runJob(job.id);
     } catch (e) {
@@ -548,9 +563,6 @@
             {/each}
           </div>
         {/if}
-        {#if destInfo}
-          <p class="meta small" style="margin-top: 12px"><strong>{t('wizard.destination', { drive: destInfo })}</strong></p>
-        {/if}
         <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
           <button class="btn btn-ghost" onclick={finish}>{t('common.notNow')}</button>
           <span class="push"></span>
@@ -574,6 +586,20 @@
         {:else if scan}
           <h1>{cardTitle}</h1>
           <p class="meta">{cardMeta}</p>
+          <label class="field" style="margin-top: 14px">
+            <span>{t('wizard.destinationChoiceLabel')}</span>
+            <select class="select" bind:value={destinationId} aria-label={t('wizard.destinationChoiceLabel')}>
+              <option value={null}>{t('wizard.destinationChoose')}</option>
+              {#each destinationChoices as cv (cv.volume.id)}
+                <option value={cv.volume.id}>{sourceLabel(cv)} · {t('wizard.sourceFree', { size: formatGB(cv.volume.free_bytes) })}</option>
+              {/each}
+            </select>
+            {#if destinationChoices.length === 0}
+              <span class="small" style="color: var(--danger)">{t('wizard.destinationNone')}</span>
+            {:else}
+              <span class="small muted">{t('wizard.destinationChoiceNote')}</span>
+            {/if}
+          </label>
           {#if scan.photos.length > 0}
             <div class="samples" aria-hidden="true">
               {#each scan.photos.slice(0, 6) as p (p.rel_path)}
@@ -587,7 +613,7 @@
               <button class="btn btn-secondary btn-sm" onclick={backToSource}>{t('wizard.otherDrive')}</button>
             {/if}
             <span class="push"></span>
-            <button class="btn btn-primary btn-lg" disabled={scan.photos.length === 0} onclick={goChoose}>{t('common.next')}</button>
+            <button class="btn btn-primary btn-lg" disabled={scan.photos.length === 0 || !destinationId} onclick={goChoose}>{t('common.next')}</button>
           </div>
         {/if}
       {:else if step === 'choose' && scan}

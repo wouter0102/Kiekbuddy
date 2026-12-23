@@ -44,10 +44,10 @@ export async function getBackend(): Promise<Backend> {
       browse_folders: (volume_id: string, rel_path: string | null = null) =>
         call('browse_folders', { volume_id, rel_path }),
       card_scan: (volume_id: string) => call('card_scan', { volume_id }),
-      plan_ingest: (volume_id: string, selected: string[] | null, album_id: number | null) =>
-        call('plan_ingest', { volume_id, selected, album_id }),
-      start_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[]) =>
-        call('start_ingest', { volume_id, selected, album_id, keep_duplicates }),
+      plan_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id: string | null = null) =>
+        call('plan_ingest', { volume_id, selected, album_id, destination_volume_id }),
+      start_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id: string | null = null) =>
+        call('start_ingest', { volume_id, selected, album_id, keep_duplicates, destination_volume_id }),
       run_job: (job_id: string) => call('run_job', { job_id }),
       job_view: (job_id: string) => call('job_view', { job_id }),
       undo_job: (job_id: string) => call('undo_job', { job_id }),

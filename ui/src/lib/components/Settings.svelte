@@ -28,7 +28,7 @@
   function defaultForm(): Settings {
     return {
       worker_name: '', language: 'en', worker_email: '', slideshow_seconds: 5, slideshow_loop: true, viewer_filmstrip: false,
-      autostart: true, index_roots: [], inbox_name: "Nieuwe foto's",
+      autostart: true, index_roots: [], inbox_name: getLocale() === 'nl' ? "Nieuwe foto's" : 'New photos',
       index_volumes: [], index_roots_by_volume: {}, destination_volume_id: null, ingest_volume_id: null,
     };
   }
@@ -56,6 +56,15 @@
     if (pinInput.length >= 8) return;
     pinInput += d;
     pinError = null;
+  }
+
+  function inboxDefault(lang: string): string {
+    return lang === 'nl' ? "Nieuwe foto's" : 'New photos';
+  }
+  const INBOX_DEFAULTS = ["Nieuwe foto's", 'New photos'];
+  function normalizeInboxName(name: string | null | undefined, lang: string): string {
+    const n = name ?? '';
+    return !n.trim() || INBOX_DEFAULTS.includes(n) ? inboxDefault(lang) : n;
   }
 
   async function submitPin() {
@@ -126,6 +135,7 @@
       form = {
         ...defaultForm(),
         ...s,
+        inbox_name: normalizeInboxName(s.inbox_name, s.language ?? 'en'),
         index_roots: [...(s.index_roots ?? [])],
         index_volumes: [...(s.index_volumes ?? [])],
         index_roots_by_volume: cloneRoots(s.index_roots_by_volume),
@@ -228,6 +238,7 @@
       form = {
         ...defaultForm(),
         ...saved,
+        inbox_name: normalizeInboxName(saved.inbox_name, saved.language ?? 'en'),
         index_roots: [...(saved.index_roots ?? [])],
         index_volumes: [...(saved.index_volumes ?? [])],
         index_roots_by_volume: cloneRoots(saved.index_roots_by_volume),
@@ -294,7 +305,7 @@
         destination_volume_id: locDest || null,
         ingest_volume_id: locIngest || null,
       });
-      form = { ...form, ...saved, language: saved.language, index_roots_by_volume: cloneRoots(saved.index_roots_by_volume), index_volumes: [...saved.index_volumes], ingest_volume_id: saved.ingest_volume_id ?? null };
+      form = { ...form, ...saved, inbox_name: normalizeInboxName(saved.inbox_name, saved.language), language: saved.language, index_roots_by_volume: cloneRoots(saved.index_roots_by_volume), index_volumes: [...saved.index_volumes], ingest_volume_id: saved.ingest_volume_id ?? null };
       locVolumes = [...saved.index_volumes];
       locRoots = cloneRoots(saved.index_roots_by_volume);
       locModes = { ...locModes, ...modesFrom(locVolumes, locRoots) };
@@ -649,7 +660,13 @@
           <input class="input" type="email" bind:value={form.worker_email} placeholder={t('settings.workerEmailPlaceholder')} />
         </label>
         <label class="field"><span>{t('settings.language')}</span>
-          <select class="select" value={form.language} onchange={(e) => { const lang = (e.target as HTMLSelectElement).value; form.language = lang; setLocale(lang); }}>
+          <select class="select" value={form.language} onchange={(e) => {
+            const lang = (e.target as HTMLSelectElement).value;
+            const wasDefault = !form.inbox_name.trim() || INBOX_DEFAULTS.includes(form.inbox_name);
+            form.language = lang;
+            setLocale(lang);
+            if (wasDefault) form.inbox_name = inboxDefault(lang);
+          }}>
             <option value="en">{t('settings.languageEn')}</option>
             <option value="nl">{t('settings.languageNl')}</option>
           </select>

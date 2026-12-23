@@ -131,7 +131,7 @@
       </p>
       <p class="small muted" style="margin: 6px 0 0">{t('drives.destNotePrefix')} <code>Foto's\jaar\maand</code>{t('drives.destNoteSuffix')} <strong>{t('drives.settingsPath')}</strong>.</p>
     {:else}
-      <div class="callout warn">{t('drives.destWarnNone')} <strong>{t('drives.settingsPath')}</strong>{t('drives.destWarnSuffix')}</div>
+      <p class="small muted" style="margin: 0">{t('drives.destWarnNone')}</p>
     {/if}
   </section>
 {/if}

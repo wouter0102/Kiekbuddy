@@ -264,7 +264,7 @@ export function createMockBackend(): Backend {
   const planEntries = new Map<number, PlanYear[]>();
   const settings: Settings = {
     worker_name: 'Sam', language: 'en', worker_email: 'beheerder@example.nl', slideshow_seconds: 5,
-    slideshow_loop: true, viewer_filmstrip: false, autostart: true, index_roots: [], inbox_name: "Nieuwe foto's",
+    slideshow_loop: true, viewer_filmstrip: false, autostart: true, index_roots: [], inbox_name: "New photos",
     index_volumes: ['fake:A', 'fake:B'], index_roots_by_volume: {}, destination_volume_id: 'fake:B',
     ingest_volume_id: null,
   };
@@ -276,6 +276,7 @@ export function createMockBackend(): Backend {
     const q = new URLSearchParams(window.location.search).get('lang');
     if (q) settings.language = q.toLowerCase().startsWith('nl') ? 'nl' : 'en';
   }
+  settings.inbox_name = settings.language === 'nl' ? "Nieuwe foto's" : 'New photos';
   // `?pin=2468` in the browser URL pre-sets a worker PIN so the PIN gate can be reviewed without persistence.
   let pin: string | null =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('pin') : null;
@@ -350,7 +351,15 @@ export function createMockBackend(): Backend {
     return list.slice(offset, offset + limit);
   }
 
-  function targetForYear(year: number | null): { drive: Drive; vol: ConnectedVolume } | { error: { code: string; message: string; detail?: string } } {
+  function targetForYear(year: number | null, destination_volume_id: string | null = null): { drive: Pick<Drive, 'display_name'>; vol: ConnectedVolume } | { error: { code: string; message: string; detail?: string } } {
+    const destId = destination_volume_id || settings.destination_volume_id;
+    if (destId) {
+      const vol = volumes.find((v) => v.volume.id === destId);
+      const name = vol ? (vol.volume.worker_name ?? vol.volume.label) : 'Destination drive';
+      if (!vol) return { error: { code: 'drive_missing', message: `Connect ${name} to save these photos.`, detail: name } };
+      if (!vol.online) return { error: { code: 'drive_missing', message: `Connect ${name} to save these photos.`, detail: name } };
+      return { drive: { display_name: name }, vol };
+    }
     if (!activePlan) return { error: { code: 'no_plan', message: 'No destination has been chosen yet. Ask the administrator to pick a drive in Settings.' } };
     const key = year == null ? 'unknown' : String(year);
     const entry = activePlan.years.find((y) => y.year_key === key);
@@ -374,7 +383,7 @@ export function createMockBackend(): Backend {
     return `Foto's/Onbekende datum/${filename}`;
   }
 
-  function computePlan(volume_id: string, selected: string[] | null, album_id: number | null): { plan: IngestPlan; planned: { rel_path: string; dest_volume_id: string; dest_rel_path: string; photo: CardPhoto }[] } {
+  function computePlan(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id: string | null = null): { plan: IngestPlan; planned: { rel_path: string; dest_volume_id: string; dest_rel_path: string; photo: CardPhoto }[] } {
     const all = cardPhotos.get(volume_id) ?? [];
     const set = selected ? new Set(selected) : null;
     const chosen = set ? all.filter((p) => set.has(p.rel_path)) : all;
@@ -391,7 +400,7 @@ export function createMockBackend(): Backend {
           existing_album: existing.album_names[0] ?? null,
         });
       }
-      const t = targetForYear(p.taken_year);
+      const t = targetForYear(p.taken_year, destination_volume_id);
       if ('error' in t) {
         issues.push({ rel_path: p.rel_path, filename: p.filename, code: t.error.code, message: t.error.message, detail: t.error.detail ?? null });
       } else {
@@ -594,11 +603,11 @@ export function createMockBackend(): Backend {
       };
       return scan;
     },
-    async plan_ingest(volume_id, selected, album_id) {
-      return computePlan(volume_id, selected, album_id).plan;
+    async plan_ingest(volume_id, selected, album_id, destination_volume_id = null) {
+      return computePlan(volume_id, selected, album_id, destination_volume_id).plan;
     },
-    async start_ingest(volume_id, selected, album_id, keep_duplicates) {
-      const { plan, planned } = computePlan(volume_id, selected, album_id);
+    async start_ingest(volume_id, selected, album_id, keep_duplicates, destination_volume_id = null) {
+      const { plan, planned } = computePlan(volume_id, selected, album_id, destination_volume_id);
       if (plan.selected_count === 0) throw new ApiError('no photos chosen', 'invalid_input');
       if (plan.issues.length > 0) throw new ApiError(plan.issues[0].message, plan.issues[0].code);
       const id = `mock-job-${nextJobId++}`;

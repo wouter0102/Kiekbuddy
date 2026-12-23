@@ -1281,14 +1281,25 @@ impl AppService {
     /// Resolve where new photos of `year` should be stored.
     /// Simple setup: one destination drive chosen in Instellingen → Locaties.
     /// Advanced (legacy): the active year→drive plan.
-    fn resolve_target(&self, year: Option<i32>) -> CoreResult<(String, Volume)> {
+    fn resolve_target(
+        &self,
+        destination_override: Option<&str>,
+        year: Option<i32>,
+    ) -> CoreResult<(String, Volume)> {
         let settings = self.store.get_settings()?;
-        if let Some(vol_id) = settings
-            .destination_volume_id
-            .as_deref()
+        let destination = destination_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
+            .map(str::to_string)
+            .or_else(|| {
+                settings
+                    .destination_volume_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+        if let Some(vol_id) = destination.as_deref() {
             let volume = self
                 .store
                 .get_volume(vol_id)?
@@ -1339,6 +1350,7 @@ impl AppService {
         volume_id: &str,
         selected: Option<&[String]>,
         album_id: Option<i64>,
+        destination_volume_id: Option<&str>,
     ) -> CoreResult<(IngestPlan, Vec<PlannedItem>, Vec<&'static str>)> {
         let root = self
             .roots
@@ -1412,7 +1424,7 @@ impl AppService {
                 }
             }
             // Destination through the approved plan.
-            match self.resolve_target(p.taken_year) {
+            match self.resolve_target(destination_volume_id, p.taken_year) {
                 Ok((label, vol)) => {
                     let dest_rel = pathing::dest_rel_path(p.taken_year, p.taken_month, &p.filename);
                     if !target_names.contains(&label) {
@@ -1429,7 +1441,7 @@ impl AppService {
                     let (code, message, detail) = match &e {
                         CoreError::NoActivePlan => (
                             "no_plan",
-                            "No destination has been chosen yet. Ask the administrator to pick a drive in Settings.".to_string(),
+                            "No destination drive has been chosen yet. Choose one in the import wizard.".to_string(),
                             None,
                         ),
                         CoreError::YearNotInPlan(y) => (
@@ -1506,7 +1518,21 @@ impl AppService {
         selected: Option<&[String]>,
         album_id: Option<i64>,
     ) -> CoreResult<IngestPlan> {
-        Ok(self.build_plan(volume_id, selected, album_id)?.0)
+        self.plan_ingest_to(volume_id, selected, album_id, None)
+    }
+
+    /// Like [`plan_ingest`], with an optional per-import destination drive
+    /// chosen in the wizard (overrides the optional default from Settings).
+    pub fn plan_ingest_to(
+        &self,
+        volume_id: &str,
+        selected: Option<&[String]>,
+        album_id: Option<i64>,
+        destination_volume_id: Option<&str>,
+    ) -> CoreResult<IngestPlan> {
+        Ok(self
+            .build_plan(volume_id, selected, album_id, destination_volume_id)?
+            .0)
     }
 
     /// Create the ingest job (journal) and return it ready to run. Duplicates
@@ -1519,7 +1545,20 @@ impl AppService {
         album_id: Option<i64>,
         keep_duplicates: &[String],
     ) -> CoreResult<Job> {
-        let (plan, planned, _) = self.build_plan(volume_id, selected, album_id)?;
+        self.start_ingest_to(volume_id, selected, album_id, None, keep_duplicates)
+    }
+
+    /// Like [`start_ingest`], with an optional per-import destination drive.
+    pub fn start_ingest_to(
+        &mut self,
+        volume_id: &str,
+        selected: Option<&[String]>,
+        album_id: Option<i64>,
+        destination_volume_id: Option<&str>,
+        keep_duplicates: &[String],
+    ) -> CoreResult<Job> {
+        let (plan, planned, _) =
+            self.build_plan(volume_id, selected, album_id, destination_volume_id)?;
         if plan.selected_count == 0 {
             return Err(CoreError::InvalidInput(
                 "er zijn geen foto's gekozen".to_string(),

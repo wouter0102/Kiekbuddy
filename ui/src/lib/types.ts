@@ -367,8 +367,8 @@ export interface Backend {
   photo_folders(volume_id: string): Promise<FolderInfo[]>;
   browse_folders(volume_id: string, rel_path?: string | null): Promise<FolderNode[]>;
   card_scan(volume_id: string): Promise<CardScan>;
-  plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null): Promise<IngestPlan>;
-  start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[]): Promise<Job>;
+  plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null): Promise<IngestPlan>;
+  start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;
   job_view(job_id: string): Promise<JobView>;
   undo_job(job_id: string): Promise<UndoReport>;
