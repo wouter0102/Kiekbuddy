@@ -304,6 +304,9 @@ impl Store {
     }
 
     fn init(&self) -> CoreResult<()> {
+        // Wait briefly when another connection is writing (e.g. a background
+        // index scan on a separate connection) instead of failing immediately.
+        let _ = self.conn.busy_timeout(std::time::Duration::from_secs(5));
         // WAL for file databases; in-memory silently keeps its own journal mode.
         let _ = self.conn.pragma_update(None, "journal_mode", "WAL");
         // NORMAL is safe with WAL and much faster for bulk indexing (thousands

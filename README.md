@@ -67,6 +67,39 @@ first use.
 | **Help** (*Hulp*) | One-sentence answers to seven questions with deterministic search, **“Do you have a question?”** (*Heb je een vraag?*) (writes the question down for the administrator — no immediate answer needed); after saving, an **“E-mail this question to …”** (*Mail deze vraag naar …*) button opens the mail app with the question pre-filled for the administrator (when an e-mail address is set), so a question can actually reach them. The administrator’s name and **e-mail** contact (no phone number; “Email …” / “Mail …” opens the mail app), and a persistent **“I don't know”** (*Ik weet het niet*) chip on every screen. |
 | **Settings** (*Instellingen*; PIN) | Administrator settings behind an optional Argon2id-hashed PIN. The PIN card explains what the PIN does: it locks Settings so the client cannot change locations, settings or updates and cannot read or clear questions — a gate on the settings, not encryption (photos stay viewable). The PIN gate is a single password input field (type digits on the keyboard, Enter unlocks) with an “n of 8 digits entered” counter under it — no on-screen number pad. **General** (*Algemeen*) includes the **Taal / Language** setting: switch the UI between English (default, `en`) and Dutch (`nl`); the choice applies immediately and is saved with the next save of General or Locations (`language: "en" | "nl"`). **Locations** (*Locaties*) is the simple three-step setup: 1) tick the drives that hold your photos and choose per drive **Whole drive** or **Only chosen folders** — the folders are picked in a **file-browser-style tree** (lazy-loaded subfolders, checkboxes; selecting a parent folder includes its subfolders; nested paths like `Foto's/2024` are stored), 2) optionally pick a **default destination drive** for new photos (you can also choose a drive per import in the wizard), 3) **“Which drive do you usually use to transfer photos?”** (*Welke schijf gebruik je meestal om over te zetten?*) selects the **ingest drive** you usually use to hand over new photos (or automatic: a card with DCIM). The ingest drive is stored by its **volume identity (GUID), never by drive letter** — a new portable drive that shifts letters changes nothing. One button — **“Save locations and count photos”** (*Locaties bewaren en foto's tellen*) — saves, sets autostart and indexes the ticked connected drives one by one, with a live list showing **drive name, scope (whole drive / N chosen folders), progress (“Counting photos… 320 found”) and result (“Done: 3.204 photos found”)**. Also: **Questions from users** (*Vragen van gebruikers*; open questions, “Handled” / “Afgehandeld” updates the list immediately and shows inline errors if it fails, nav badge; questions live on this PC only and can be e-mailed from Help), the administrator’s name + **e-mail** for Help, slideshow timing, filmstrip, rescan per drive, PIN change, and **Log** (*Logboek*; last 200 lines + path). The year→drive plan from the inventory JSON still exists in the core (`kiekbuddy-core::planner`) as an advanced/legacy option but is no longer needed for setup. An **Updates** card shows the current version, checks GitHub Releases for a newer signed installer and installs it in place (library and settings untouched). |
 
+### Performance (measured on Linux, 275 mostly-PNG screenshots)
+
+| Operation | Result |
+|---|---|
+| Cold index scan (275 files) | ~313 ms (~1.1 ms/photo); warm rescan 2 ms |
+| Library page of 200 photos | ~1.8 ms; viewer context (275 IDs) ~1.7 ms |
+| Cold 320 px thumbnail / cache hit | ~12 ms / ~0.03 ms |
+| Cold 1600 px preview / cache hit | ~55 ms / ~0.05 ms |
+
+A 2,000-photo holiday import stays responsive because:
+- **Index scans run on a separate SQLite WAL connection and never hold the
+  service lock**, so browsing, thumbnails, previews and drive polling stay
+  usable while a large card/HDD is indexed. The size+mtime fast path skips
+  unchanged files on later scans (DB ~1 KB/photo).
+- **Image decoding is lazy and bounded**: the webview only asks for tiles near
+  the viewport (`IntersectionObserver`), JPEGs use scaled-IDCT decoding, RAW
+  files use their embedded JPEG preview, thumbnails and viewer previews have
+  separate capped worker pools (previews never queue behind a grid of thumbs),
+  and the viewer preloads the next/previous photo.
+- **Cache housekeeping is cheap**: the 3 GB thumbnail/preview cache is tracked
+  in memory, pruned to 85 % on a background thread only when the cap is
+  actually exceeded, and disposable card thumbnails are evicted first.
+- **Idle polling is quiet**: the 2-second drive check only writes/logs when a
+  drive or its free space actually changed, instead of writing and logging on
+  every poll.
+- **Scrolling stays light**: date groups use CSS `content-visibility: auto` so
+  off-screen groups skip layout/paint work.
+
+These numbers are linear projections at this size; validating on a real
+2,000-photo 12–24 MP camera JPG/RAW library on an external HDD is the next
+benchmark step (library grid virtualisation is the remaining scaling work for
+50k+ catalogues).
+
 ### The rules the core enforces (not just the UI)
 
 - **Physical folders only — no confusing virtual maps.**

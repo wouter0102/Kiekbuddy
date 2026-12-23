@@ -395,6 +395,7 @@
   .month-chip { justify-content: space-between; min-height: 40px; padding: 6px 12px; }
   .month-chip[disabled] { opacity: 0.38; cursor: default; pointer-events: none; }
   .load-more { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 54px; padding: 12px 0 6px; }
+  .date-group { content-visibility: auto; contain-intrinsic-size: auto 420px; }
   .date-group + .date-group { margin-top: 22px; }
   .date-header { display: flex; align-items: baseline; gap: 10px; font-size: 21px; margin: 6px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
   .date-count { font-size: 15px; font-weight: 500; color: var(--muted); }

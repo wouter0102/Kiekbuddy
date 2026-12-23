@@ -168,8 +168,12 @@ pub struct AppService {
     /// Short-lived cache of the last card scan so plan/confirm/start do not
     /// re-read a card with hundreds of photos every time.
     card_scan_cache: std::sync::Mutex<Option<(String, std::time::Instant, CardScan)>>,
-    /// Counts cache writes so the LRU prune runs only now and then.
-    cache_writes: std::sync::atomic::AtomicU64,
+    /// Cache accounting so the LRU prune only runs when the cap is exceeded.
+    cache_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    cache_bytes_known: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cache_pruning: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Last volume summary written to the log (polling is quiet when unchanged).
+    last_volume_summary: Option<String>,
 }
 
 /// A cached image that must be generated from its original. Resolved under the
@@ -238,18 +242,18 @@ fn write_cache_file(target: &Path, bytes: &[u8]) -> CoreResult<()> {
 
 /// Run an image generation task outside the service lock: decode + resize +
 /// encode + cache write. On failure the fallback cache file is used when
-/// present. Returns `(result, new thumb_state, wrote_cache)`.
-pub fn run_image_generation(gen: &ImageGeneration) -> (CoreResult<Vec<u8>>, &'static str, bool) {
+/// present. Returns `(result, new thumb_state, cache_bytes_written)`.
+pub fn run_image_generation(gen: &ImageGeneration) -> (CoreResult<Vec<u8>>, &'static str, u64) {
     match gen.thumbnails.thumbnail_jpeg(&gen.src, gen.size) {
         Ok(bytes) => {
             let wrote = match write_cache_file(&gen.target, &bytes) {
-                Ok(()) => true,
+                Ok(()) => bytes.len() as u64,
                 Err(e) => {
                     crate::logging::warn(format!(
                         "could not write image cache {}: {e}",
                         gen.target.display()
                     ));
-                    false
+                    0
                 }
             };
             (Ok(bytes), "ready", wrote)
@@ -257,11 +261,11 @@ pub fn run_image_generation(gen: &ImageGeneration) -> (CoreResult<Vec<u8>>, &'st
         Err(e) => {
             if let Some(fb) = gen.fallback.as_ref().filter(|p| p.is_file()) {
                 match fs::read(fb) {
-                    Ok(bytes) => (Ok(bytes), "failed", false),
-                    Err(_) => (Err(e), "failed", false),
+                    Ok(bytes) => (Ok(bytes), "failed", 0),
+                    Err(_) => (Err(e), "failed", 0),
                 }
             } else {
-                (Err(e), "failed", false)
+                (Err(e), "failed", 0)
             }
         }
     }
@@ -278,29 +282,74 @@ impl AppService {
             pin_failures: 0,
             pin_locked_until_ms: None,
             card_scan_cache: std::sync::Mutex::new(None),
-            cache_writes: std::sync::atomic::AtomicU64::new(0),
+            cache_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            cache_bytes_known: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cache_pruning: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            last_volume_summary: None,
         }
     }
 
     /// Thumbnail/preview cache cap (3 GB): disposable and rebuildable.
     const CACHE_CAP_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 
-    fn note_cache_write(&self) {
+    fn cache_size_on_disk(cache_dir: &Path) -> u64 {
+        let mut total: u64 = 0;
+        for sub in ["thumbs", "card_thumbs"] {
+            let dir = cache_dir.join(sub);
+            let Ok(walk) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in walk.flatten() {
+                let Ok(inner) = std::fs::read_dir(entry.path()) else {
+                    continue;
+                };
+                for f in inner.flatten() {
+                    if let Ok(meta) = f.metadata() {
+                        if meta.is_file() {
+                            total += meta.len();
+                        }
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    /// Update the in-memory cache size and, only when the 3 GB cap is actually
+    /// exceeded, evict least-recently-used files on a background thread (never
+    /// under the service lock and never walking the cache on every write).
+    fn note_cache_write(&self, bytes: u64) {
         use std::sync::atomic::Ordering;
-        let n = self.cache_writes.fetch_add(1, Ordering::Relaxed) + 1;
-        if n % 64 == 0 {
-            self.prune_caches();
+        if bytes == 0 {
+            return;
+        }
+        if !self.cache_bytes_known.swap(true, Ordering::AcqRel) {
+            // Seed once from what is already on disk.
+            let existing = Self::cache_size_on_disk(&self.cache_dir);
+            self.cache_bytes.store(existing, Ordering::Release);
+        }
+        let total = self.cache_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if total > Self::CACHE_CAP_BYTES && !self.cache_pruning.swap(true, Ordering::AcqRel) {
+            let dir = self.cache_dir.clone();
+            let bytes_arc = self.cache_bytes.clone();
+            let flag = self.cache_pruning.clone();
+            std::thread::spawn(move || Self::prune_cache_dir(&dir, &bytes_arc, &flag));
         }
     }
 
-    /// Evict the least recently used cached images until the total is back to
-    /// ~85 % of the cap. Offline previews disappear last because LRU keeps what
-    /// was used recently.
-    fn prune_caches(&self) {
-        let mut files: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    /// Evict cached images until the total is back to ~85 % of the cap.
+    /// Disposable card thumbnails go first; within each group the oldest
+    /// modification time is evicted first (photos used recently stay cached).
+    fn prune_cache_dir(
+        cache_dir: &Path,
+        bytes: &std::sync::atomic::AtomicU64,
+        flag: &std::sync::atomic::AtomicBool,
+    ) {
+        use std::sync::atomic::Ordering;
+        let mut files: Vec<(u8, std::time::SystemTime, std::path::PathBuf, u64)> = Vec::new();
         let mut total: u64 = 0;
-        for sub in ["thumbs", "card_thumbs"] {
-            let dir = self.cache_dir.join(sub);
+        for (sub, priority) in [("card_thumbs", 0u8), ("thumbs", 1u8)] {
+            let dir = cache_dir.join(sub);
             let Ok(walk) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -315,29 +364,30 @@ impl AppService {
                     }
                     total += meta.len();
                     let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                    files.push((f.path(), meta.len(), modified));
+                    files.push((priority, modified, f.path(), meta.len()));
                 }
             }
         }
-        if total <= Self::CACHE_CAP_BYTES {
-            return;
-        }
-        files.sort_by_key(|(_, _, modified)| *modified);
-        let target = Self::CACHE_CAP_BYTES / 100 * 85;
-        let mut removed = 0usize;
-        for (path, len, _) in files {
-            if total <= target {
-                break;
+        if total > Self::CACHE_CAP_BYTES {
+            files.sort_by_key(|(priority, modified, _, _)| (*priority, *modified));
+            let target = Self::CACHE_CAP_BYTES / 100 * 85;
+            let mut removed = 0usize;
+            for (_, _, path, len) in files {
+                if total <= target {
+                    break;
+                }
+                if fs::remove_file(&path).is_ok() {
+                    total = total.saturating_sub(len);
+                    removed += 1;
+                }
             }
-            if fs::remove_file(&path).is_ok() {
-                total = total.saturating_sub(len);
-                removed += 1;
-            }
+            crate::logging::info(format!(
+                "thumbnail cache pruned: {removed} files removed, now {} MB",
+                total / 1_048_576
+            ));
         }
-        crate::logging::info(format!(
-            "thumbnail cache pruned: {removed} files removed, now {} MB",
-            total / 1_048_576
-        ));
+        bytes.store(total, Ordering::Release);
+        flag.store(false, Ordering::Release);
     }
 
     fn invalidate_card_cache(&self) {
@@ -367,12 +417,41 @@ impl AppService {
             .map(|v| (v.id.clone(), v))
             .collect();
 
+        let mut changed = false;
         for m in &mounted {
             let mut vol = m.to_volume(&now);
             if vol.worker_name.is_none() {
                 vol.worker_name = existing.get(&m.id).and_then(|v| v.worker_name.clone());
             }
-            self.store.upsert_volume(&vol)?;
+            if let Some(old) = existing.get(&m.id) {
+                // Polling every 2 s should not rewrite the database when nothing
+                // changed. Free space is only persisted once it moved noticeably
+                // (at least 1 % of capacity / 64 MB), keeping the UI's GB value
+                // fresh without turning idle polls into writes.
+                let threshold = (old.capacity_bytes / 100).max(64 * 1024 * 1024);
+                if old.capacity_bytes == vol.capacity_bytes
+                    && old.free_bytes.abs_diff(vol.free_bytes) < threshold
+                {
+                    vol.free_bytes = old.free_bytes;
+                }
+                let unchanged = old.serial == vol.serial
+                    && old.label == vol.label
+                    && old.worker_name == vol.worker_name
+                    && old.fs == vol.fs
+                    && old.capacity_bytes == vol.capacity_bytes
+                    && old.free_bytes == vol.free_bytes
+                    && old.connected == vol.connected
+                    && old.last_letter == vol.last_letter
+                    && old.is_removable == vol.is_removable;
+                if !unchanged {
+                    vol.last_seen_at = Some(now.clone());
+                    self.store.upsert_volume(&vol)?;
+                    changed = true;
+                }
+            } else {
+                self.store.upsert_volume(&vol)?;
+                changed = true;
+            }
             self.roots.insert(m.id.clone(), m.root.clone());
             if m.looks_like_card {
                 self.card_like.insert(m.id.clone());
@@ -396,11 +475,12 @@ impl AppService {
             if !online_ids.contains(&id) && v.connected {
                 v.connected = false;
                 self.store.upsert_volume(&v)?;
+                changed = true;
             }
         }
         let result = self.connected_volumes()?;
-        crate::logging::info(format!(
-            "volumes refreshed: {} found ({} online), cards: {}",
+        let summary = format!(
+            "{} found ({} online), cards: {}",
             result.len(),
             result.iter().filter(|v| v.online).count(),
             result
@@ -409,7 +489,11 @@ impl AppService {
                 .map(|v| v.volume.display_name())
                 .collect::<Vec<_>>()
                 .join(", ")
-        ));
+        );
+        if changed || self.last_volume_summary.as_deref() != Some(summary.as_str()) {
+            crate::logging::info(format!("volumes refreshed: {summary}"));
+            self.last_volume_summary = Some(summary);
+        }
         Ok(result)
     }
 
@@ -458,13 +542,10 @@ impl AppService {
         self.scan_volume_with_progress(volume_id, &mut |_, _| {})
     }
 
-    /// Like [`scan_volume`], reporting progress (`photos_seen`, current path)
-    /// while walking the drive (used for live status in the Settings UI).
-    pub fn scan_volume_with_progress(
-        &mut self,
-        volume_id: &str,
-        progress: &mut dyn FnMut(usize, &Path),
-    ) -> CoreResult<ScanStats> {
+    /// Inputs for indexing a connected volume (drive root + selected folders).
+    /// Logs the start so a detached scan (separate SQLite connection, no
+    /// service lock held) behaves exactly like an in-process scan.
+    pub fn scan_inputs(&self, volume_id: &str) -> CoreResult<(PathBuf, Vec<String>)> {
         let root = self
             .roots
             .get(volume_id)
@@ -485,8 +566,20 @@ impl AppService {
                 roots.join(", ")
             }
         ));
-        let stats =
-            indexer::scan_volume_in_roots(&mut self.store, volume_id, &root, &roots, progress)?;
+        Ok((root, roots))
+    }
+
+    /// Index a volume using a Store connection owned by the caller (used by
+    /// the desktop shell on its own SQLite connection so scans of a large
+    /// external drive never block browsing, previews or polling).
+    pub fn scan_volume_detached(
+        store: &mut Store,
+        volume_id: &str,
+        root: &Path,
+        rel_roots: &[String],
+        progress: &mut dyn FnMut(usize, &Path),
+    ) -> CoreResult<ScanStats> {
+        let stats = indexer::scan_volume_in_roots(store, volume_id, root, rel_roots, progress)?;
         crate::logging::info(format!(
             "index finished for volume {volume_id}: {} photos, {} missing, {} without date, errors: {}",
             stats.photos_seen,
@@ -497,13 +590,24 @@ impl AppService {
         for e in stats.errors.iter().take(5) {
             crate::logging::warn(format!("index error ({volume_id}): {e}"));
         }
-        self.store.add_event(
+        store.add_event(
             None,
             "index_done",
             &serde_json::json!({"volume_id": volume_id, "photos": stats.photos_seen, "missing": stats.missing_marked})
                 .to_string(),
         )?;
         Ok(stats)
+    }
+
+    /// Like [`scan_volume`], reporting progress (`photos_seen`, current path)
+    /// while walking the drive (used for live status in the Settings UI).
+    pub fn scan_volume_with_progress(
+        &mut self,
+        volume_id: &str,
+        progress: &mut dyn FnMut(usize, &Path),
+    ) -> CoreResult<ScanStats> {
+        let (root, roots) = self.scan_inputs(volume_id)?;
+        Self::scan_volume_detached(&mut self.store, volume_id, &root, &roots, progress)
     }
 
     /// List the top-level folders on a drive that contain photos (with counts),
@@ -1039,11 +1143,9 @@ impl AppService {
 
     /// Record the result of a generated photo image (called after the work
     /// outside the service lock finishes). Best effort.
-    pub fn record_image_result(&self, photo_id: i64, state: &str, wrote_cache: bool) {
+    pub fn record_image_result(&self, photo_id: i64, state: &str, cache_bytes_written: u64) {
         let _ = self.store.set_photo_thumb_state(photo_id, state);
-        if wrote_cache {
-            self.note_cache_write();
-        }
+        self.note_cache_write(cache_bytes_written);
     }
 
     /// Bytes + MIME type for a photo at a given tier:
@@ -1126,10 +1228,8 @@ impl AppService {
         match self.plan_card_thumb(volume_id, rel_path, size)? {
             ImagePlan::Read { path, .. } => Ok(fs::read(path)?),
             ImagePlan::Generate(gen) => {
-                let (result, _state, wrote) = run_image_generation(&gen);
-                if wrote {
-                    self.note_cache_write();
-                }
+                let (result, _state, wrote_bytes) = run_image_generation(&gen);
+                self.note_cache_write(wrote_bytes);
                 result
             }
         }

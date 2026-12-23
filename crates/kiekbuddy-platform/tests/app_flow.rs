@@ -194,6 +194,53 @@ fn approve_plan(env: &mut Env) {
 }
 
 #[test]
+fn detached_scan_on_separate_wal_connection_is_visible_to_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let drive = dir.path().join("drive");
+    fs::create_dir_all(drive.join("Foto's/2024/2024-07")).unwrap();
+    testutil::write_real_exif_jpeg(
+        &drive.join("Foto's/2024/2024-07/IMG_1.JPG"),
+        [120, 140, 200],
+        800,
+        600,
+        Some("2024:07:14 10:00:00"),
+        None,
+    );
+    let db_path = dir.path().join("kiekbuddy.db");
+    let store = Store::open(&db_path).unwrap();
+    let spec = FakeVolumeSpec {
+        id: "fake:x".into(),
+        worker_name: Some("Schijf X".into()),
+        ..FakeVolumeSpec::new("fake:x", &drive, "Schijf X")
+    };
+    let platform = FakePlatform::new(vec![spec]);
+    let cache_dir = dir.path().join("cache");
+    let mut svc = AppService::new(store, platform.handles(), cache_dir);
+    svc.refresh_volumes().unwrap();
+
+    // The scan uses its own SQLite connection (as the desktop shell does), so
+    // the service lock/connection stays free for browsing during a long scan.
+    let (root, roots) = svc.scan_inputs("fake:x").unwrap();
+    let mut scan_store = Store::open(&db_path).unwrap();
+    let stats =
+        AppService::scan_volume_detached(&mut scan_store, "fake:x", &root, &roots, &mut |_, _| {})
+            .unwrap();
+    assert_eq!(stats.photos_seen, 1);
+    assert_eq!(stats.missing_marked, 0);
+
+    // The service's long-lived connection sees the committed WAL rows.
+    let lib = svc.library(&PhotoFilter::default()).unwrap();
+    assert_eq!(lib.len(), 1);
+    assert_eq!(lib[0].photo.filename, "IMG_1.JPG");
+    // Polling after the scan remains healthy and does not rewrite unchanged rows.
+    svc.refresh_volumes().unwrap();
+    // An in-process scan through the service still works as well.
+    let warm = svc.scan_volume("fake:x").unwrap();
+    assert_eq!(warm.photos_seen, 1);
+    assert_eq!(warm.photos_unchanged, 1);
+}
+
+#[test]
 fn wizard_can_choose_destination_per_import_without_settings_default() {
     let env = build_env();
     // No destination in settings and no legacy plan: explicit wizard choice works.

@@ -3,7 +3,7 @@
 // base64-encode images for the webview.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use base64::Engine;
 use kiekbuddy_core::copy::{RunOutcome, UndoReport};
@@ -14,6 +14,7 @@ use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
 use kiekbuddy_core::service::{
     CardScan, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobView, LibraryOverview,
+    THUMB_SIZE,
 };
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
@@ -21,6 +22,62 @@ use tauri::{Emitter, Manager, State};
 
 struct ServiceState {
     svc: AppService,
+    db_path: std::path::PathBuf,
+}
+
+/// Simple bounded-concurrency gate for image decoding. A fast scroll can make
+/// the webview ask for dozens of thumbnails at once; without a cap they spawn
+/// unbounded blocking tasks and compete with the UI and each other. Previews
+/// (the viewer) have their own smaller pool so opening a photo does not queue
+/// behind a screen full of thumbnails.
+struct DecodeLimiter {
+    active: Mutex<usize>,
+    cv: Condvar,
+    limit: usize,
+}
+
+impl DecodeLimiter {
+    fn new(limit: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            cv: Condvar::new(),
+            limit: limit.max(1),
+        }
+    }
+}
+
+struct DecodePermit(&'static DecodeLimiter);
+
+impl Drop for DecodePermit {
+    fn drop(&mut self) {
+        let mut active = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.0.cv.notify_one();
+    }
+}
+
+fn acquire_decode(limiter: &'static DecodeLimiter) -> DecodePermit {
+    let mut active = limiter.active.lock().unwrap_or_else(|e| e.into_inner());
+    while *active >= limiter.limit {
+        active = limiter.cv.wait(active).unwrap_or_else(|e| e.into_inner());
+    }
+    *active += 1;
+    DecodePermit(limiter)
+}
+
+fn thumb_decode_limiter() -> &'static DecodeLimiter {
+    static LIMITER: OnceLock<DecodeLimiter> = OnceLock::new();
+    LIMITER.get_or_init(|| {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        DecodeLimiter::new(cores.saturating_sub(1).clamp(2, 4))
+    })
+}
+
+fn preview_decode_limiter() -> &'static DecodeLimiter {
+    static LIMITER: OnceLock<DecodeLimiter> = OnceLock::new();
+    LIMITER.get_or_init(|| DecodeLimiter::new(2))
 }
 
 type Shared = Arc<Mutex<ServiceState>>;
@@ -136,22 +193,43 @@ async fn find_similar_album(
 
 /// Count/index one drive. Emits `scan-progress` events (`{ volume_id, photos_seen }`)
 /// while walking so the Settings screen can show live progress.
+///
+/// The scan runs on its own SQLite connection (WAL) and does **not** hold the
+/// shared service lock, so browsing, thumbnails, previews and drive polling
+/// stay responsive while a large card/HDD is being indexed.
 #[tauri::command(rename_all = "snake_case")]
 async fn scan_volume(
     app: tauri::AppHandle,
     state: State<'_, Shared>,
     volume_id: String,
 ) -> Result<ScanStats, WireError> {
-    run_blocking(&state, move |s| {
-        let event_volume = volume_id.clone();
-        s.scan_volume_with_progress(&volume_id, &mut |seen, _path| {
-            let _ = app.emit(
-                "scan-progress",
-                serde_json::json!({ "volume_id": event_volume, "photos_seen": seen }),
-            );
-        })
+    let shared = state.inner().clone();
+    let (db_path, root, roots) = {
+        let guard = shared
+            .lock()
+            .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+        let (root, roots) = guard.svc.scan_inputs(&volume_id).map_err(WireError::from)?;
+        (guard.db_path.clone(), root, roots)
+    };
+    let event_volume = volume_id.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<ScanStats, WireError> {
+        let mut store = Store::open(&db_path).map_err(WireError::from)?;
+        AppService::scan_volume_detached(
+            &mut store,
+            &volume_id,
+            &root,
+            &roots,
+            &mut |seen, _path| {
+                let _ = app.emit(
+                    "scan-progress",
+                    serde_json::json!({ "volume_id": event_volume, "photos_seen": seen }),
+                );
+            },
+        )
+        .map_err(WireError::from)
     })
     .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
 /// Top-level folders on a drive that contain photos (legacy).
@@ -178,8 +256,8 @@ async fn browse_folders(
 
 struct ImageResult {
     data_url: String,
-    /// `(photo_id, thumb_state, wrote_cache)` when a cached image was generated.
-    state: Option<(i64, &'static str, bool)>,
+    /// `(photo_id, thumb_state, cache_bytes_written)` when a cached image was generated.
+    state: Option<(i64, &'static str, u64)>,
 }
 
 /// Read/decode/encode an image plan on the blocking pool. The service lock is
@@ -195,6 +273,12 @@ async fn resolve_image_plan(plan: ImagePlan) -> Result<ImageResult, WireError> {
                 })
             }
             ImagePlan::Generate(gen) => {
+                let limiter = if gen.size > THUMB_SIZE {
+                    preview_decode_limiter()
+                } else {
+                    thumb_decode_limiter()
+                };
+                let _permit = acquire_decode(limiter);
                 let (result, state, wrote) = kiekbuddy_core::service::run_image_generation(&gen);
                 let bytes = result?;
                 Ok(ImageResult {
@@ -849,11 +933,12 @@ fn main() {
                 kiekbuddy_core::logging::error(format!("PANIC: {info}"));
                 eprintln!("Kiekbuddy panic: {info}");
             }));
-            let store = Store::open(&data_dir.join(kiekbuddy_core::DB_FILE_NAME))?;
+            let db_path = data_dir.join(kiekbuddy_core::DB_FILE_NAME);
+            let store = Store::open(&db_path)?;
             let mut svc = AppService::new(store, kiekbuddy_platform::default_platform(), cache_dir);
             let _ = svc.ensure_default_drives();
             let _ = svc.refresh_volumes();
-            app.manage(Arc::new(Mutex::new(ServiceState { svc })));
+            app.manage(Arc::new(Mutex::new(ServiceState { svc, db_path })));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

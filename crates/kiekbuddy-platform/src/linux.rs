@@ -48,28 +48,6 @@ struct DiscoveredVolume {
 impl VolumeProvider for LinuxVolumeProvider {
     fn list(&self) -> CoreResult<Vec<MountedVolume>> {
         let volumes = discover();
-        if volumes.is_empty() {
-            kiekbuddy_core::logging::warn("no mounted local drives found");
-        } else {
-            kiekbuddy_core::logging::info(format!(
-                "drives found ({}): {}",
-                volumes.len(),
-                volumes
-                    .iter()
-                    .map(|v| format!(
-                        "{}({}){}",
-                        v.mounted.root.display(),
-                        v.mounted.id,
-                        if v.mounted.looks_like_card {
-                            " [card]"
-                        } else {
-                            ""
-                        }
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
         Ok(volumes.into_iter().map(|v| v.mounted).collect())
     }
 }
@@ -322,15 +300,6 @@ fn discover_from(text: &str) -> Vec<DiscoveredVolume> {
         let root_path = PathBuf::from(&e.mount);
         let looks_like_card = root_path.join("DCIM").is_dir();
         let (total, free) = statvfs_space(&e.mount);
-
-        kiekbuddy_core::logging::info(format!(
-            "drive found: id={id} root={} device={} label={label:?} fs={} removable={removable} capacity={}GB free={}GB card={looks_like_card}",
-            e.mount,
-            e.device,
-            e.fstype,
-            total / 1_073_741_824,
-            free / 1_073_741_824
-        ));
 
         out.push(DiscoveredVolume {
             mounted: MountedVolume {

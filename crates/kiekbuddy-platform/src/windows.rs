@@ -247,13 +247,6 @@ fn probe_volume(
 
     let root_path = PathBuf::from(root);
     let looks_like_card = !is_remote && root_path.join("DCIM").is_dir();
-    kiekbuddy_core::logging::info(format!(
-        "drive found: id={id} root={root} ({}) label={label:?} guid={has_guid} capacity={}GB free={}GB card={looks_like_card}",
-        if is_remote { "network" } else if is_removable { "removable" } else { "fixed" },
-        total / 1_073_741_824,
-        free_available / 1_073_741_824
-    ));
-
     Some(MountedVolume {
         id,
         serial: Some(format!("{serial:08X}")),
@@ -352,21 +345,6 @@ impl VolumeProvider for WindowsVolumeProvider {
             }
         }
 
-        if out.is_empty() {
-            kiekbuddy_core::logging::warn("no drives found");
-        } else {
-            kiekbuddy_core::logging::info(format!(
-                "drives found ({}): {}",
-                out.len(),
-                out.iter()
-                    .map(|v| match &v.letter {
-                        Some(l) => format!("{l}:{}({})", v.label, v.id),
-                        None => format!("{}({})", v.root.display(), v.id),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
         Ok(out)
     }
 }
