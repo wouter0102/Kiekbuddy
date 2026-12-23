@@ -40,6 +40,21 @@
   let pinInput = $state('');
   let pinError = $state<string | null>(null);
   let pinBusy = $state(false);
+  let pinField = $state<HTMLInputElement | null>(null);
+
+  $effect(() => {
+    if (pinSet === true && !unlocked) {
+      queueMicrotask(() => pinField?.focus());
+    }
+  });
+
+  function onPinInput(e: Event) {
+    const el = e.currentTarget as HTMLInputElement;
+    const digits = el.value.replace(/\D/g, '').slice(0, 8);
+    pinInput = digits;
+    if (el.value !== digits) el.value = digits;
+    pinError = null;
+  }
 
   onMount(async () => {
     backend.app_version().then((v) => (appVersion = v)).catch(() => {});
@@ -493,24 +508,43 @@
   <div class="card pin-card" style="max-width: 460px; margin: 0 auto">
     <h2>{t('settings.pinGateTitle')}</h2>
     <p class="muted small">{t('settings.pinGateSub')}</p>
-    <div class="pin-dots" role="status" aria-live="polite" aria-label={t('settings.pinDotsAria', { n: pinInput.length })}>
-      {#each Array(8) as _, i}
-        <div class="pin-dot" aria-hidden="true">{i < pinInput.length ? '●' : ''}</div>
-      {/each}
-    </div>
-    {#if pinError}<p class="callout err" role="alert" style="margin: 12px 0 0">{pinError}</p>{/if}
-    <div class="pin-pad" style="margin-top: 16px">
-      {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as d}
-        <button class="btn btn-secondary" onclick={() => pressDigit(d)}>{d}</button>
-      {/each}
-      <button class="btn btn-ghost" onclick={() => { pinInput = ''; pinError = null; }} aria-label={t('settings.pinClear')}>C</button>
-      <button class="btn btn-secondary" onclick={() => pressDigit('0')}>0</button>
-      <button class="btn btn-secondary" onclick={() => (pinInput = pinInput.slice(0, -1))} aria-label={t('settings.pinBackspace')}>⌫</button>
-    </div>
-    <button class="btn btn-primary btn-lg" style="width: 100%; margin-top: 14px" disabled={!pinInput || pinBusy} onclick={submitPin}>
-      {#if pinBusy}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
-      {t('settings.pinUnlock')}
-    </button>
+    <form onsubmit={(e) => { e.preventDefault(); void submitPin(); }}>
+      <label class="field" style="margin-top: 14px">
+        <span>{t('settings.pinInputLabel')}</span>
+        <input
+          bind:this={pinField}
+          class="input pin-input"
+          type="password"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="8"
+          autocomplete="off"
+          aria-describedby="pin-count"
+          value={pinInput}
+          oninput={onPinInput}
+          disabled={pinBusy}
+        />
+      </label>
+      <div class="pin-dots" aria-hidden="true" style="margin-top: 12px">
+        {#each Array(8) as _, i}
+          <div class="pin-dot" class:filled={i < pinInput.length}>{i < pinInput.length ? '●' : ''}</div>
+        {/each}
+      </div>
+      <p id="pin-count" class="small muted pin-count" aria-live="polite">{t('settings.pinDotsAria', { n: pinInput.length })}</p>
+      {#if pinError}<p class="callout err" role="alert" style="margin: 12px 0 0">{pinError}</p>{/if}
+      <div class="pin-pad" style="margin-top: 16px">
+        {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as d}
+          <button type="button" class="btn btn-secondary" onclick={() => pressDigit(d)}>{d}</button>
+        {/each}
+        <button type="button" class="btn btn-ghost" onclick={() => { pinInput = ''; pinError = null; }} aria-label={t('settings.pinClear')}>C</button>
+        <button type="button" class="btn btn-secondary" onclick={() => pressDigit('0')}>0</button>
+        <button type="button" class="btn btn-secondary" onclick={() => (pinInput = pinInput.slice(0, -1))} aria-label={t('settings.pinBackspace')}>⌫</button>
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg" style="width: 100%; margin-top: 14px" disabled={!pinInput || pinBusy}>
+        {#if pinBusy}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+        {t('settings.pinUnlock')}
+      </button>
+    </form>
   </div>
 {:else}
   <div class="stack">
@@ -797,6 +831,9 @@
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
   .pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .pin-card .pin-dots { justify-content: center; flex-wrap: wrap; }
+  .pin-input { font-size: 22px; letter-spacing: 0.35em; text-align: center; min-height: 54px; }
+  .pin-dot.filled { background: var(--primary-soft); border-color: var(--primary); }
+  .pin-count { text-align: center; margin: 8px 0 0; }
   .question-row { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-bottom: 1px dashed var(--border); }
   .question-row:last-of-type { border-bottom: none; }
   .question-row.resolved { opacity: 0.6; }
