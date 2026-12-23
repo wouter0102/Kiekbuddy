@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, onMount, onDestroy } from 'svelte';
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
   import { formatMonth, formatMonthShort, photoCount } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
-  import { t } from '../i18n.svelte';
+  import { t, getLocale } from '../i18n.svelte';
 
   let {
     backend,
@@ -25,7 +25,9 @@
   let month = $state<number | null>(null);
   let unknownDate = $state(false);
   let volumeId = $state<string | null>(null);
-  let items = $state<LibraryItem[]>([]);
+  // Raw state: large libraries (tens of thousands of items) don't need deep
+  // per-object reactivity; we replace the array on every page/filter change.
+  let items = $state.raw<LibraryItem[]>([]);
   let loading = $state(true);
   let loadingMore = $state(false);
   let hasMore = $state(false);
@@ -36,6 +38,211 @@
   const PAGE = 200;
   const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   let lastFilterKey = '';
+
+  // ---- Windowed (virtualised) grid -------------------------------------------
+  // Only date headers and rows near the viewport are mounted, so a 100k-photo
+  // library keeps a few dozen DOM tiles instead of tens of thousands. The
+  // layout is a flat list of positioned header/row blocks with a spacer height.
+  const TILE_MIN = 190;
+  const GAP = 14;
+  const HEADER_H = 44;
+  const GROUP_GAP = 8;
+  const META_H = 73;
+  const OVERSCAN = 700;
+  let virtualEl = $state<HTMLElement | null>(null);
+  let viewW = $state(1120);
+  let viewStart = $state(0);
+  let viewEnd = $state(940);
+  let cols = $derived(Math.max(1, Math.floor((Math.max(viewW, 220) + GAP) / (TILE_MIN + GAP))));
+  let tileW = $derived(Math.max(80, (Math.max(viewW, 220) - GAP * (cols - 1)) / cols));
+  let rowH = $derived(tileW * 0.75 + META_H);
+
+  interface VHeader {
+    kind: 'header';
+    key: string;
+    top: number;
+    height: number;
+    extra: number;
+    label: string;
+    count: number;
+  }
+  interface VRow {
+    kind: 'row';
+    key: string;
+    top: number;
+    height: number;
+    entries: LibraryItem[];
+  }
+  type VBlock = VHeader | VRow;
+
+  function monthKey(item: LibraryItem): string {
+    const y = item.photo.taken_year;
+    const m = item.photo.taken_month;
+    return y != null && m != null ? `${y}-${String(m).padStart(2, '0')}` : 'unknown';
+  }
+
+  let filterSeq = 0;
+  interface LayoutState {
+    seq: number;
+    locale: string;
+    cols: number;
+    rowH: number;
+    list: LibraryItem[];
+    blocks: VBlock[];
+    top: number;
+    groupIdx: number;
+    lastKey: string | null;
+    lastHeader: number;
+    lastRow: number;
+    lastGroupCount: number;
+  }
+  let layoutMemo: LayoutState | null = null;
+
+  function appendToLayout(
+    state: LayoutState,
+    item: LibraryItem,
+    unknownLabel: string,
+  ) {
+    const key = monthKey(item);
+    if (key !== state.lastKey || state.lastHeader < 0) {
+      let label = unknownLabel;
+      if (key !== 'unknown') {
+        const [yy, mm] = key.split('-').map(Number);
+        const txt = formatMonth(yy, mm);
+        label = txt.charAt(0).toUpperCase() + txt.slice(1);
+      }
+      const extra = state.groupIdx > 0 ? GROUP_GAP : 0;
+      const header: VHeader = { kind: 'header', key: `h:${key}:${state.groupIdx}`, top: state.top, height: extra + HEADER_H, extra, label, count: 0 };
+      state.blocks.push(header);
+      state.top += header.height;
+      state.lastHeader = state.blocks.length - 1;
+      state.lastRow = -1;
+      state.lastKey = key;
+      state.lastGroupCount = 0;
+      state.groupIdx++;
+    }
+    const lastRow = state.lastRow >= 0 ? state.blocks[state.lastRow] : null;
+    if (lastRow && lastRow.kind === 'row' && lastRow.entries.length < state.cols) {
+      state.blocks[state.lastRow] = { ...lastRow, entries: [...lastRow.entries, item] };
+    } else {
+      const row: VRow = {
+        kind: 'row',
+        key: `r:${state.lastKey}:${state.lastGroupCount}`,
+        top: state.top,
+        height: state.rowH,
+        entries: [item],
+      };
+      state.blocks.push(row);
+      state.lastRow = state.blocks.length - 1;
+      state.top += state.rowH + GAP;
+    }
+    state.lastGroupCount++;
+    const header = state.blocks[state.lastHeader] as VHeader;
+    state.blocks[state.lastHeader] = { ...header, count: state.lastGroupCount };
+  }
+
+  let layout = $derived.by(() => {
+    const list = items;
+    const seq = filterSeq;
+    const locale = getLocale();
+    const unknownLabel = t('common.unknownDate');
+    const prev = layoutMemo;
+    // Appending a page extends the existing layout instead of rebuilding every
+    // month/row for all loaded items (O(new items) per page, not O(library)).
+    const canExtend =
+      prev !== null &&
+      prev.seq === seq &&
+      prev.locale === locale &&
+      prev.cols === cols &&
+      prev.rowH === rowH &&
+      prev.list.length > 0 &&
+      prev.list.length < list.length &&
+      prev.list[0] === list[0] &&
+      prev.list[prev.list.length - 1] === list[prev.list.length - 1];
+    let state: LayoutState;
+    if (canExtend && prev) {
+      state = { ...prev, list, blocks: [...prev.blocks] };
+      for (let i = prev.list.length; i < list.length; i++) {
+        appendToLayout(state, list[i], unknownLabel);
+      }
+    } else if (
+      prev !== null &&
+      prev.seq === seq &&
+      prev.locale === locale &&
+      prev.cols === cols &&
+      prev.rowH === rowH &&
+      prev.list.length === list.length &&
+      prev.list.every((x, i) => x === list[i])
+    ) {
+      return { blocks: prev.blocks, totalHeight: Math.max(0, prev.top - (prev.blocks.length ? GAP : 0)) };
+    } else {
+      state = {
+        seq,
+        locale,
+        cols,
+        rowH,
+        list,
+        blocks: [],
+        top: 0,
+        groupIdx: 0,
+        lastKey: null,
+        lastHeader: -1,
+        lastRow: -1,
+        lastGroupCount: 0,
+      };
+      for (const item of list) appendToLayout(state, item, unknownLabel);
+    }
+    layoutMemo = state;
+    return { blocks: state.blocks, totalHeight: Math.max(0, state.top - (state.blocks.length ? GAP : 0)) };
+  });
+
+  let visibleBlocks = $derived.by<VBlock[]>(() => {
+    const blocks = layout.blocks;
+    const start = viewStart - OVERSCAN;
+    const end = viewEnd + OVERSCAN;
+    let lo = 0;
+    let hi = blocks.length;
+    // First block whose bottom reaches the overscan window.
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const b = blocks[mid];
+      if (b.top + b.height < start) lo = mid + 1;
+      else hi = mid;
+    }
+    const out: VBlock[] = [];
+    for (let j = lo; j < blocks.length && blocks[j].top <= end; j++) out.push(blocks[j]);
+    return out;
+  });
+
+  function updateViewport() {
+    viewEnd = window.innerHeight + 1;
+    if (!virtualEl) {
+      viewStart = 0;
+      return;
+    }
+    const rect = virtualEl.getBoundingClientRect();
+    viewStart = Math.max(0, -rect.top);
+    viewEnd = viewStart + window.innerHeight;
+  }
+
+  onMount(() => {
+    updateViewport();
+    const onScroll = () => updateViewport();
+    const onResize = () => updateViewport();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onResize, { passive: true });
+    onDestroy(() => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onResize);
+    });
+  });
+
+  // After the layout or container width changes, refresh the visible window.
+  $effect(() => {
+    layout;
+    void browseFolders;
+    queueMicrotask(updateViewport);
+  });
 
   // Inline date picker (calm month/year jump instead of scrolling for years).
   let datePickerOpen = $state(false);
@@ -84,6 +291,7 @@
     const key = JSON.stringify(f);
     if (key === lastFilterKey) return;
     lastFilterKey = key;
+    filterSeq++;
     const token = ++reqToken;
     loading = true;
     loadingMore = false;
@@ -197,34 +405,6 @@
     datePickerOpen = false;
   }
 
-  // Date headers: photos are ordered by capture date (newest first, unknown last)
-  // and grouped per month, like flipping through a photo album by date.
-  interface DateGroup {
-    key: string;
-    label: string;
-    entries: { item: LibraryItem; index: number }[];
-  }
-  let groups = $derived.by<DateGroup[]>(() => {
-    const map = new Map<string, DateGroup>();
-    items.forEach((item, index) => {
-      const y = item.photo.taken_year;
-      const m = item.photo.taken_month;
-      const key = y != null && m != null ? `${y}-${String(m).padStart(2, '0')}` : 'unknown';
-      let g = map.get(key);
-      if (!g) {
-        let label = t('common.unknownDate');
-        if (y != null && m != null) {
-          const txt = formatMonth(y, m);
-          label = txt.charAt(0).toUpperCase() + txt.slice(1);
-        }
-        g = { key, label, entries: [] };
-        map.set(key, g);
-      }
-      g.entries.push({ item, index });
-    });
-    return [...map.values()];
-  });
-
   let contextLabel = $derived.by(() => {
     if (unknownDate) return t('common.unknownDate');
     if (volumeId) {
@@ -253,9 +433,8 @@
     pickerYear = null;
   }
 
-  function openItem(index: number) {
-    const item = items[index];
-    if (item) onOpenViewer(item.photo.id, buildFilter(), contextLabel);
+  function openItem(item: LibraryItem) {
+    onOpenViewer(item.photo.id, buildFilter(), contextLabel);
   }
 </script>
 
@@ -357,16 +536,24 @@
       </div>
     {:else}
       <div class:dim={loading}>
-        {#each groups as g (g.key)}
-          <section class="date-group" aria-label={g.label}>
-            <h3 class="date-header">{g.label} <span class="date-count">{g.entries.length}</span></h3>
-            <div class="photo-grid">
-              {#each g.entries as { item, index } (item.photo.id)}
-                <PhotoTile {backend} {item} onopen={() => openItem(index)} />
-              {/each}
-            </div>
-          </section>
-        {/each}
+        <div class="vgrid" bind:this={virtualEl} bind:clientWidth={viewW} style={`height: ${layout.totalHeight}px`}>
+          {#each visibleBlocks as b (b.key)}
+            {#if b.kind === 'header'}
+              <div class="vblock vhead" style={`top: ${b.top}px; height: ${b.height}px; padding-top: ${b.extra}px`}>
+                <h3 class="vhead-title">{b.label} <span class="date-count">{b.count}</span></h3>
+              </div>
+            {:else}
+              <div
+                class="vblock photo-grid vrow"
+                style={`top: ${b.top}px; height: ${b.height}px; grid-template-columns: repeat(${cols}, minmax(0, 1fr)); gap: ${GAP}px`}
+              >
+                {#each b.entries as item (item.photo.id)}
+                  <PhotoTile {backend} item={item} onopen={() => openItem(item)} />
+                {/each}
+              </div>
+            {/if}
+          {/each}
+        </div>
       </div>
       {#if hasMore || loadingMore}
         <div class="load-more" bind:this={sentinel} aria-live="polite">
@@ -395,8 +582,10 @@
   .month-chip { justify-content: space-between; min-height: 40px; padding: 6px 12px; }
   .month-chip[disabled] { opacity: 0.38; cursor: default; pointer-events: none; }
   .load-more { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 54px; padding: 12px 0 6px; }
-  .date-group { content-visibility: auto; contain-intrinsic-size: auto 420px; }
-  .date-group + .date-group { margin-top: 22px; }
-  .date-header { display: flex; align-items: baseline; gap: 10px; font-size: 21px; margin: 6px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .vgrid { position: relative; width: 100%; }
+  .vblock { position: absolute; left: 0; right: 0; }
+  .vrow { align-items: start; }
+  .vrow :global(.photo-tile) { height: 100%; }
+  .vhead-title { display: flex; align-items: baseline; gap: 10px; font-size: 21px; margin: 0; padding: 2px 0 8px; border-bottom: 1px solid var(--border); }
   .date-count { font-size: 15px; font-weight: 500; color: var(--muted); }
 </style>

@@ -95,8 +95,14 @@ A 2,000-photo holiday import stays responsive because:
 - **Idle polling is quiet**: the 2-second drive check only writes/logs when a
   drive or its free space actually changed, instead of writing and logging on
   every poll.
-- **Scrolling stays light**: date groups use CSS `content-visibility: auto` so
-  off-screen groups skip layout/paint work.
+- **The library grid is windowed (virtualised)**: only the month headers and
+  rows near the viewport are mounted (typically 13–20 DOM tiles regardless of
+  library size) inside a positioned spacer, so scrolling never accumulates
+  thousands of `<img>` tiles; the mounted rows use IntersectionObserver-backed
+  lazy thumbnails. Appending a page extends the month/row layout incrementally
+  (`O(new items)`, not `O(library)`), and column count/row height recompute on
+  resize. Filters, date headers, infinite scroll and viewer scroll restoration
+  keep working.
 
 These numbers are linear projections at this size; validating on a real
 2,000-photo 12–24 MP camera JPG/RAW library on an external HDD is the next
@@ -107,10 +113,11 @@ is streamed to a temp file, fsynced, re-read for hash verification, then
 journalled with EXIF + partial hash and a photo row); the UI stays responsive
 throughout. **100k-photo catalogue:** the SQLite queries stay small (~100 MB
 database, indexed date filters, page of 200 still milliseconds), warm rescans
-are ~1 s, and the 3 GB cache caps disk use. What still needs work for 100k is
-the UI: true windowed virtualisation of the library grid (avoiding tens of
-thousands of DOM tiles), keyset instead of deep `OFFSET` paging, and a real
-100k/50k benchmark on target hardware.
+are ~1 s, the 3 GB cache caps disk use, and the windowed library grid keeps the
+DOM to a few dozen tiles with incremental page appends. Remaining scaling work
+for 100k: replace deep `OFFSET` pagination with a keyset cursor (rows are still
+kept in the in-memory loaded array), and run a real 100k/50k benchmark on target
+hardware. The viewer context stays capped at 2,000 filtered photos by design.
 
 ### The rules the core enforces (not just the UI)
 
