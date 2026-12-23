@@ -3,7 +3,7 @@
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
-  import { formatMonth, formatMonthShort, photoCount } from '../format';
+  import { formatMonth, formatMonthShort, photoCount, volumeDisplayName } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, getLocale } from '../i18n.svelte';
 
@@ -409,7 +409,7 @@
     if (unknownDate) return t('common.unknownDate');
     if (volumeId) {
       const v = overview?.volumes.find((x) => x.volume.id === volumeId);
-      return t('library.contextDrive', { name: v ? v.volume.worker_name ?? v.volume.label : volumeId });
+      return t('library.contextDrive', { name: v ? volumeDisplayName(v.volume, t('common.driveFallback')) : volumeId });
     }
     if (year != null && month != null) {
       const txt = formatMonth(year, month);
@@ -442,7 +442,7 @@
   {#if cardVol && showCardStrip}
     <div class="card-strip" role="status">
       <span aria-hidden="true" class="strip-icon">💳</span>
-      <strong class="grow">{t('library.cardIn', { name: cardVol.volume.worker_name ?? cardVol.volume.label })}</strong>
+      <strong class="grow">{t('library.cardIn', { name: volumeDisplayName(cardVol.volume, t('common.driveFallback')) })}</strong>
       <button class="btn btn-primary" onclick={() => onOpenWizard(cardVol!.volume.id)}>{t('library.cardSave')}</button>
       <button class="btn btn-ghost" onclick={() => (dismissedCard = cardVol!.volume.id)}>{t('common.notNow')}</button>
     </div>
@@ -473,7 +473,7 @@
       <select class="select" style="width:auto; min-width:160px" aria-label={t('library.filterDriveAria')} bind:value={volumeId}>
         <option value={null}>{t('library.allDrives')}</option>
         {#each overview.volumes.filter((v) => !v.looks_like_card) as v (v.volume.id)}
-          <option value={v.volume.id}>{v.volume.worker_name ?? v.volume.label}{v.online ? '' : t('library.offlineSuffix')}</option>
+          <option value={v.volume.id}>{volumeDisplayName(v.volume, t('common.driveFallback'))}{v.online ? '' : t('library.offlineSuffix')}</option>
         {/each}
       </select>
     </div>

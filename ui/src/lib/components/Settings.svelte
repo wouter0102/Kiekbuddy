@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Backend, ConnectedVolume, LibraryOverview, Question, Settings, UpdateInfo } from '../types';
-  import { formatGB, photoCount } from '../format';
+  import { formatGB, photoCount, volumeDisplayName, volumeLabel } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localeTag, setLocale, getLocale } from '../i18n.svelte';
   import FolderTree from './FolderTree.svelte';
@@ -143,7 +143,7 @@
   let ingestOptions = $derived(allVolumes.filter((v) => v.volume.id !== locDest));
 
   function volName(cv: ConnectedVolume): string {
-    return cv.volume.worker_name ?? cv.volume.label ?? t('common.driveFallback');
+    return volumeDisplayName(cv.volume, t('common.driveFallback'));
   }
   function volNameById(id: string): string {
     const cv = allVolumes.find((v) => v.volume.id === id);
@@ -512,7 +512,7 @@
             <input type="checkbox" checked={isIndexed(cv.volume.id)} onchange={(e) => toggleIndex(cv.volume.id, e.currentTarget.checked)} />
             <span>
               <strong>{volName(cv)}</strong>
-              <span class="small muted"> · {cv.volume.label}{#if cv.volume.last_letter} · {cv.volume.last_letter}:{/if} · {cv.online ? t('settings.locFree', { size: formatGB(cv.volume.free_bytes) }) : t('common.notConnectedLower')}</span>
+              <span class="small muted">{#if volumeLabel(cv.volume)} · {volumeLabel(cv.volume)}{/if}{#if cv.volume.last_letter} · {cv.volume.last_letter}:{/if} · {cv.online ? t('settings.locFree', { size: formatGB(cv.volume.free_bytes) }) : t('common.notConnectedLower')}</span>
             </span>
           </label>
           {#if isIndexed(cv.volume.id)}

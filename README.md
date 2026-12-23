@@ -97,6 +97,7 @@ A 2,000-photo holiday import stays responsive because:
 - **Idle polling is quiet**: the 2-second drive check only writes/logs when a
   drive or its free space actually changed, instead of writing and logging on
   every poll.
+- **Drive/card names:** Windows volume labels are used when present; empty or placeholder labels (`.` / `..`) fall back to the name Windows Explorer shows for the volume (device/card name) and finally to “Drive G” / “Schijf G”. Custom worker names always win.
 - **Counting photos stays visible everywhere:** the scan queue and progress
   live in an app-wide state (fed by `scan-progress` events), so going to **My
   photos** shows a calm “Counting photos — …” strip, and reopening **Settings**

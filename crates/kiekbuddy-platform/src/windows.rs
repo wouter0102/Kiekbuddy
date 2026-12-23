@@ -27,6 +27,28 @@ const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
 const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
 const IOCTL_STORAGE_EJECT_MEDIA: u32 = 0x002D_4808;
 
+#[repr(C)]
+struct ShFileInfoW {
+    h_icon: *mut c_void,
+    i_icon: i32,
+    dw_attributes: u32,
+    sz_display_name: [u16; 260],
+    sz_type_name: [u16; 80],
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetFileInfoW(
+        psz_path: *const u16,
+        file_attributes: u32,
+        psfi: *mut ShFileInfoW,
+        cb_file_info: u32,
+        flags: u32,
+    ) -> usize;
+}
+
+const SHGFI_DISPLAYNAME: u32 = 0x0000_0200;
+
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLogicalDrives() -> u32;
@@ -90,6 +112,56 @@ fn wide(s: &str) -> Vec<u16> {
 fn from_wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+/// Clean up a volume label: Windows may report an empty or placeholder ("." /
+/// "..") label for freshly formatted camera cards.
+fn normalize_volume_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Explorer-style display name for a volume (e.g. "EOS_DIGITAL (G:)" or
+/// "SD Card (G:)"), with the trailing drive-letter suffix removed because the
+/// UI shows the letter separately.
+fn shell_display_name(root: &str) -> String {
+    let wroot = wide(root);
+    let mut info = ShFileInfoW {
+        h_icon: std::ptr::null_mut(),
+        i_icon: 0,
+        dw_attributes: 0,
+        sz_display_name: [0; 260],
+        sz_type_name: [0; 80],
+    };
+    let ok = unsafe {
+        SHGetFileInfoW(
+            wroot.as_ptr(),
+            0,
+            &mut info,
+            std::mem::size_of::<ShFileInfoW>() as u32,
+            SHGFI_DISPLAYNAME,
+        )
+    };
+    if ok == 0 {
+        return String::new();
+    }
+    let raw = normalize_volume_label(&from_wide(&info.sz_display_name));
+    if let Some(idx) = raw.rfind(" (") {
+        let tail = &raw[idx + 2..];
+        let bytes = tail.as_bytes();
+        if bytes.len() == 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b')'
+        {
+            return raw[..idx].trim().to_string();
+        }
+    }
+    raw
 }
 
 fn volume_guid_for_root(root: &str) -> Option<String> {
@@ -205,14 +277,19 @@ fn probe_volume(
             fs_buf.len() as u32,
         )
     };
-    let (label, fs) = if info_ok != 0 {
+    let (mut label, fs) = if info_ok != 0 {
         (
-            from_wide(&label_buf),
+            normalize_volume_label(&from_wide(&label_buf)),
             Some(from_wide(&fs_buf)).filter(|s| !s.is_empty()),
         )
     } else {
         (String::new(), None)
     };
+    if label.is_empty() {
+        // Empty or placeholder label: use the name Windows Explorer shows
+        // (device/card name), e.g. "SD Card" or "EOS_DIGITAL".
+        label = shell_display_name(root);
+    }
 
     // Capacity / free space.
     let mut free_available: u64 = 0;
@@ -462,5 +539,19 @@ fn eject_volume(volume_guid: &str) -> CoreResult<()> {
 impl Ejector for WindowsEjector {
     fn eject(&self, volume_id: &str) -> CoreResult<()> {
         eject_volume(volume_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_placeholder_volume_labels() {
+        assert_eq!(normalize_volume_label(""), "");
+        assert_eq!(normalize_volume_label("  "), "");
+        assert_eq!(normalize_volume_label("."), "");
+        assert_eq!(normalize_volume_label(".."), "");
+        assert_eq!(normalize_volume_label(" EOS_DIGITAL "), "EOS_DIGITAL");
     }
 }

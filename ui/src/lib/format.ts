@@ -161,3 +161,24 @@ export function formatName(ext: string | null | undefined): string {
 export function isVideoExt(ext: string | null | undefined): boolean {
   return !!ext && VIDEO_EXTS.includes(ext.toLowerCase());
 }
+
+/** Volume display name: custom worker name, else label, else "Drive X". Empty,
+ *  "." and ".." labels are placeholders and fall back to the drive letter. */
+export function volumeDisplayName(
+  v: { worker_name?: string | null; label?: string | null; last_letter?: string | null },
+  fallback: string,
+): string {
+  const pick = (s: string | null | undefined) => {
+    const t = (s ?? '').trim();
+    return t && t !== '.' && t !== '..' ? t : '';
+  };
+  const named = pick(v.worker_name) || pick(v.label);
+  if (named) return named;
+  const letter = (v.last_letter ?? '').trim().replace(/:$/, '');
+  return letter ? `${fallback} ${letter}` : fallback;
+}
+
+export function volumeLabel(v: { label?: string | null }): string {
+  const t = (v.label ?? '').trim();
+  return t === '.' || t === '..' ? '' : t;
+}

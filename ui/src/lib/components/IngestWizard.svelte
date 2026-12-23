@@ -3,7 +3,7 @@
   import type { Backend, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
   import CardThumb from './CardThumb.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
-  import { photoCount, formatBytes, formatDate, formatGB } from '../format';
+  import { photoCount, formatBytes, formatDate, formatGB, volumeDisplayName } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { enterDialog, trapTabKey } from '../a11y';
@@ -93,7 +93,7 @@
     void load(id);
   }
   function sourceLabel(cv: ConnectedVolume): string {
-    const name = cv.volume.worker_name ?? cv.volume.label ?? t('common.driveFallback');
+    const name = volumeDisplayName(cv.volume, t('common.driveFallback'));
     return `${name}${cv.volume.last_letter ? ` (${cv.volume.last_letter}:)` : ''}`;
   }
   function sourceKind(cv: ConnectedVolume): string {

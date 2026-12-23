@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Backend, ConnectedVolume, Drive, LibraryOverview, Settings } from '../types';
-  import { formatGB } from '../format';
+  import { formatGB, volumeDisplayName, volumeLabel } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t } from '../i18n.svelte';
 
@@ -44,7 +44,7 @@
     try {
       await backend.eject_volume(vol.volume.id);
       await onRefresh();
-      const label = vol.volume.worker_name ?? vol.volume.label;
+      const label = volumeDisplayName(vol.volume, t('common.driveFallback'));
       toast(
         vol.looks_like_card
           ? t('drives.ejectedCard', { name: label })
@@ -72,14 +72,15 @@
   <section class="stack" aria-label={t('drives.listAria')}>
     {#each overview.volumes as cv (cv.volume.id)}
       {@const d = driveFor(cv)}
-      {@const name = cv.volume.worker_name ?? cv.volume.label ?? t('common.driveFallback')}
+      {@const name = volumeDisplayName(cv.volume, t('common.driveFallback'))}
+      {@const lbl = volumeLabel(cv.volume)}
       {@const usedPct = cv.volume.capacity_bytes > 0 ? Math.min(100, Math.round(((cv.volume.capacity_bytes - cv.volume.free_bytes) / cv.volume.capacity_bytes) * 100)) : 0}
       <div class="drive-row" class:offline-row={!cv.online}>
         <div class="drive-key" class:offline={!cv.online} aria-hidden="true">{d ? d.key : cv.looks_like_card ? '💳' : '💾'}</div>
         <div>
           <div class="strong" style="font-size: 19px">{name}</div>
           <div class="small muted">
-            {cv.volume.label}{#if cv.volume.last_letter} · {t('drives.letter', { letter: cv.volume.last_letter })}{/if}{#if cv.volume.fs} · {cv.volume.fs}{/if}
+            {#if lbl}{lbl} · {/if}{#if cv.volume.last_letter}{t('drives.letter', { letter: cv.volume.last_letter })}{/if}{#if cv.volume.fs} · {cv.volume.fs}{/if}
             {#if d?.physical_label} · {t('drives.sticker', { label: d.physical_label })}{/if}
           </div>
         </div>
@@ -122,7 +123,7 @@
     <h2>{t('drives.destTitle')}</h2>
     {#if destVol}
       <p style="margin: 0">
-        <strong>{destVol.volume.worker_name ?? destVol.volume.label}</strong>{#if destVol.volume.last_letter} ({destVol.volume.last_letter}:){/if}
+        <strong>{volumeDisplayName(destVol.volume, t('common.driveFallback'))}</strong>{#if destVol.volume.last_letter} ({destVol.volume.last_letter}:){/if}
         {#if destVol.online}
           <span class="badge success" style="margin-left: 8px">{t('common.connectedLower')}</span>
         {:else}
