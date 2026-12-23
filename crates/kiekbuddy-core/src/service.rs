@@ -150,6 +150,8 @@ pub struct LibraryOverview {
     pub years: Vec<(i32, i64)>,
     /// `(year, month, count)` for months that contain photos (date picker).
     pub months: Vec<(i32, u32, i64)>,
+    /// `(year, month, day, count)` for the day picker.
+    pub days: Vec<(i32, u32, u32, i64)>,
     pub unknown_date_count: i64,
     /// Questions from users that the administrator has not handled yet.
     pub open_questions: i64,
@@ -1009,6 +1011,7 @@ impl AppService {
         let drives = self.store.list_drives()?;
         let years = self.store.photo_years()?;
         let months = self.store.photo_months()?;
+        let days = self.store.photo_days()?;
         let unknown_date_count = self.store.count_unknown_date_photos()?;
         let open_questions = self.store.open_question_count()?;
         Ok(LibraryOverview {
@@ -1019,6 +1022,7 @@ impl AppService {
             drives,
             years,
             months,
+            days,
             unknown_date_count,
             open_questions,
         })

@@ -214,12 +214,19 @@ async fn scan_volume(
     let event_volume = volume_id.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<ScanStats, WireError> {
         let mut store = Store::open(&db_path).map_err(WireError::from)?;
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
         AppService::scan_volume_detached(
             &mut store,
             &volume_id,
             &root,
             &roots,
             &mut |seen, _path| {
+                // At most ~4 UI updates per second; the count is still logged
+                // and the final result is returned by the command.
+                if last_emit.elapsed() < std::time::Duration::from_millis(250) {
+                    return;
+                }
+                last_emit = std::time::Instant::now();
                 let _ = app.emit(
                     "scan-progress",
                     serde_json::json!({ "volume_id": event_volume, "photos_seen": seen }),

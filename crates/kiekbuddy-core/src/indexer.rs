@@ -135,6 +135,15 @@ pub fn scan_volume_in_roots(
     // Commit in short batches so a long scan of an external HDD never holds
     // SQLite's single write lock for minutes: volume polling, card insertion
     // and other small writes can slip in between batches.
+    // Large drives (e.g. 5 TB photo archives) can take hours to index. Pause
+    // briefly after every new/updated photo so the UI's thumbnails, clicks and
+    // other disk reads get a turn instead of the scan saturating the drive.
+    // Override with KIEKBUDDY_SCAN_YIELD_MS (0 disables the pause).
+    let scan_yield_ms: u64 = std::env::var("KIEKBUDDY_SCAN_YIELD_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(8)
+        .min(200);
     let mut pending_writes: usize = 0;
     let mut last_commit = Instant::now();
     let flush_batch =
@@ -241,6 +250,9 @@ pub fn scan_volume_in_roots(
                 )?;
                 pending_writes += 1;
                 flush_batch(store, &mut pending_writes, &mut last_commit)?;
+                if scan_yield_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(scan_yield_ms));
+                }
                 stats.photos_seen += 1;
                 if md.taken_local.is_none() {
                     stats.unknown_date += 1;

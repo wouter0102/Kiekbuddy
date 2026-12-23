@@ -31,6 +31,7 @@
   let firstPoll = true;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let polling = false;
+  let lastVolSig: string | null = null;
 
   // Updates are checked quietly in the background: shortly after start and
   // every few hours while the app stays open. A calm strip offers one click to
@@ -128,11 +129,21 @@
     try {
       // Re-enumerate mounted drives/cards first: in the desktop app app_overview
       // only reads the database, so without this a drive plugged in after start
-      // (or a card) would never be noticed until "Opnieuw kijken".
-      await backend.refresh_volumes();
-      const ov = await backend.app_overview();
-      overview = ov;
-      const onlineCards = new Set(ov.volumes.filter((v) => v.looks_like_card && v.online).map((v) => v.volume.id));
+      // (or a card) would never be noticed until "Opnieuw kijken". Only rebuild
+      // the overview (counts over the whole library) when the volume set actually
+      // changed, so polling stays cheap while a huge library is being indexed.
+      const vols = await backend.refresh_volumes();
+      const sig = vols
+        .map((v) => `${v.volume.id}:${v.online ? 1 : 0}:${v.looks_like_card ? 1 : 0}`)
+        .sort()
+        .join('|');
+      let ov = overview;
+      if (sig !== lastVolSig || !ov) {
+        lastVolSig = sig;
+        ov = await backend.app_overview();
+        overview = ov;
+      }
+      const onlineCards = new Set(vols.filter((v) => v.looks_like_card && v.online).map((v) => v.volume.id));
       if (!firstPoll) {
         for (const id of onlineCards) {
           if (!knownCards.has(id) && !viewer) {

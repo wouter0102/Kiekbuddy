@@ -331,6 +331,10 @@ export function createMockBackend(): Backend {
     else {
       if (f.year != null) list = list.filter((p) => p.photo.taken_year === f.year);
       if (f.month != null) list = list.filter((p) => p.photo.taken_month === f.month);
+      if (f.day != null && f.year != null && f.month != null) {
+        const prefix = `${f.year}-${String(f.month).padStart(2, '0')}-${String(f.day).padStart(2, '0')}`;
+        list = list.filter((p) => (p.photo.taken_local ?? '').slice(0, 10) === prefix);
+      }
     }
     if (f.folder != null) {
       const prefix = f.folder.replace(/^\/+|\/+$/g, '').replace(/\\/g, '/').toLowerCase();
@@ -424,11 +428,14 @@ export function createMockBackend(): Backend {
       refreshAlbumCounts();
       const yearsMap = new Map<number, number>();
       const monthsMap = new Map<string, number>();
+      const daysMap = new Map<string, number>();
       for (const p of photos) {
         if (p.photo.taken_year != null) yearsMap.set(p.photo.taken_year, (yearsMap.get(p.photo.taken_year) ?? 0) + 1);
         if (p.photo.taken_year != null && p.photo.taken_month != null) {
           const key = `${p.photo.taken_year}-${p.photo.taken_month}`;
           monthsMap.set(key, (monthsMap.get(key) ?? 0) + 1);
+          const day = Number((p.photo.taken_local ?? '').slice(8, 10));
+          if (day > 0) daysMap.set(`${key}-${day}`, (daysMap.get(`${key}-${day}`) ?? 0) + 1);
         }
       }
       const months: [number, number, number][] = [...monthsMap.entries()]
@@ -437,6 +444,12 @@ export function createMockBackend(): Backend {
           return [y, m, count] as [number, number, number];
         })
         .sort((a, b) => b[0] - a[0] || b[1] - a[1]);
+      const days: [number, number, number, number][] = [...daysMap.entries()]
+        .map(([key, count]) => {
+          const [y, m, d] = key.split('-').map(Number);
+          return [y, m, d, count] as [number, number, number, number];
+        })
+        .sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
       return {
         total_photos: photos.length,
         open_questions: questions.filter((q) => !q.resolved_at).length,
@@ -446,6 +459,7 @@ export function createMockBackend(): Backend {
         drives,
         years: [...yearsMap.entries()].sort((a, b) => b[0] - a[0]),
         months,
+        days,
         unknown_date_count: photos.filter((p) => p.photo.taken_year == null).length,
       };
     },

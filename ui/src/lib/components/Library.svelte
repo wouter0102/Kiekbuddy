@@ -3,7 +3,7 @@
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
-  import { formatMonth, formatMonthShort, photoCount, volumeDisplayName } from '../format';
+  import { formatDate, formatMonth, formatMonthShort, photoCount, volumeDisplayName } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, getLocale } from '../i18n.svelte';
 
@@ -23,6 +23,7 @@
   let search = $state('');
   let year = $state<number | null>(null);
   let month = $state<number | null>(null);
+  let day = $state<number | null>(null);
   let unknownDate = $state(false);
   let volumeId = $state<string | null>(null);
   // Raw state: large libraries (tens of thousands of items) don't need deep
@@ -279,6 +280,7 @@
       album_id: null,
       year: unknownDate ? null : year,
       month: unknownDate || year == null ? null : month,
+      day: unknownDate || year == null || month == null ? null : day,
       unknown_date: unknownDate,
       volume_id: volumeId,
     };
@@ -350,7 +352,14 @@
     return () => io.disconnect();
   });
 
+  function isoDay(y: number, m: number, d: number): string {
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
   let dateButtonLabel = $derived.by(() => {
+    if (year != null && month != null && day != null) {
+      return formatDate(isoDay(year, month, day));
+    }
     if (year != null && month != null) {
       const txt = formatMonth(year, month);
       return `${txt.charAt(0).toUpperCase()}${txt.slice(1)}`;
@@ -382,10 +391,12 @@
     if (y == null) {
       year = null;
       month = null;
+      day = null;
     } else {
       unknownDate = false;
       year = y;
       month = null;
+      day = null;
     }
   }
 
@@ -394,22 +405,47 @@
     unknownDate = false;
     year = pickerYear;
     month = m;
+    day = null;
+    // Keep the panel open so a specific day can be chosen; "Done" (or
+    // "Whole month") selects the entire month.
+  }
+
+  function chooseDay(d: number) {
+    if (year == null || month == null) return;
+    unknownDate = false;
+    day = d;
     datePickerOpen = false;
   }
 
   function clearDateFilter() {
     year = null;
     month = null;
+    day = null;
     unknownDate = false;
     pickerYear = null;
     datePickerOpen = false;
   }
+
+  let daysInMonth = $derived(year != null && month != null ? new Date(year, month, 0).getDate() : 0);
+
+  let pickerDays = $derived.by(() => {
+    const map = new Map<number, number>();
+    if (year != null && month != null) {
+      for (const [y, m, d, count] of overview?.days ?? []) {
+        if (y === year && m === month) map.set(d, count);
+      }
+    }
+    return map;
+  });
 
   let contextLabel = $derived.by(() => {
     if (unknownDate) return t('common.unknownDate');
     if (volumeId) {
       const v = overview?.volumes.find((x) => x.volume.id === volumeId);
       return t('library.contextDrive', { name: v ? volumeDisplayName(v.volume, t('common.driveFallback')) : volumeId });
+    }
+    if (year != null && month != null && day != null) {
+      return t('library.contextDay', { date: formatDate(isoDay(year, month, day)) });
     }
     if (year != null && month != null) {
       const txt = formatMonth(year, month);
@@ -426,6 +462,7 @@
   function clearFilters() {
     year = null;
     month = null;
+    day = null;
     unknownDate = false;
     volumeId = null;
     search = '';
@@ -464,12 +501,12 @@
 
     <div class="filters">
       <input class="input search-box" type="search" placeholder={t('library.searchPlaceholder')} aria-label={t('library.searchAria')} bind:value={search} />
-      <button class="chip" class:active={!unknownDate && year === null && month === null && volumeId === null} onclick={() => { year = null; month = null; unknownDate = false; volumeId = null; datePickerOpen = false; }}>{t('library.filterAll')}</button>
-      <button class="chip date-jump" class:active={!unknownDate && (year !== null || month !== null)} aria-expanded={datePickerOpen} onclick={toggleDatePicker}>
+      <button class="chip" class:active={!unknownDate && year === null && month === null && day === null && volumeId === null} onclick={() => { year = null; month = null; day = null; unknownDate = false; volumeId = null; datePickerOpen = false; }}>{t('library.filterAll')}</button>
+      <button class="chip date-jump" class:active={!unknownDate && (year !== null || month !== null || day !== null)} aria-expanded={datePickerOpen} onclick={toggleDatePicker}>
         📅 {dateButtonLabel}
       </button>
       <button class="chip" onclick={enterFolders}>📁 {t('library.browseFolders')}</button>
-      <button class="chip" class:active={unknownDate} onclick={() => { unknownDate = !unknownDate; year = null; month = null; datePickerOpen = false; }}>{t('common.unknownDate')} <span class="count">{overview.unknown_date_count}</span></button>
+      <button class="chip" class:active={unknownDate} onclick={() => { unknownDate = !unknownDate; year = null; month = null; day = null; datePickerOpen = false; }}>{t('common.unknownDate')} <span class="count">{overview.unknown_date_count}</span></button>
       <select class="select" style="width:auto; min-width:160px" aria-label={t('library.filterDriveAria')} bind:value={volumeId}>
         <option value={null}>{t('library.allDrives')}</option>
         {#each overview.volumes.filter((v) => !v.looks_like_card) as v (v.volume.id)}
@@ -512,8 +549,36 @@
             </div>
           {/if}
         </div>
+        {#if year != null && month != null}
+          <div class="day-section">
+            <div class="row between wrap" style="margin-top: 14px">
+              <strong>{t('library.pickDay')}</strong>
+              <button
+                type="button"
+                class="chip"
+                class:active={day === null}
+                onclick={() => { day = null; datePickerOpen = false; }}
+              >{t('library.wholeMonth')}</button>
+            </div>
+            <div class="day-grid" role="group" aria-label={t('library.dateDayAria')}>
+              {#each Array(daysInMonth) as _, i}
+                {@const d = i + 1}
+                {@const count = pickerDays.get(d) ?? 0}
+                <button
+                  type="button"
+                  class="chip day-chip"
+                  class:active={day === d}
+                  disabled={count === 0}
+                  onclick={() => chooseDay(d)}
+                  aria-label={`${formatDate(isoDay(year, month, d))} (${count})`}
+                  title={formatDate(isoDay(year, month, d))}
+                >{d} <span class="count">{count}</span></button>
+              {/each}
+            </div>
+          </div>
+        {/if}
         <div class="row gap-sm wrap" style="margin-top: 12px">
-          {#if year != null || month != null}
+          {#if year != null || month != null || day != null}
             <button class="btn btn-ghost btn-sm" onclick={clearDateFilter}>{t('library.allDates')}</button>
           {/if}
           <button class="btn btn-primary btn-sm" onclick={() => (datePickerOpen = false)} disabled={pickerYear == null}>{t('common.done')}</button>
@@ -581,6 +646,10 @@
   .month-grid { display: grid; grid-template-columns: repeat(6, minmax(78px, 1fr)); gap: 8px; flex: 1 1 480px; }
   .month-chip { justify-content: space-between; min-height: 40px; padding: 6px 12px; }
   .month-chip[disabled] { opacity: 0.38; cursor: default; pointer-events: none; }
+  .day-section { margin-top: 4px; }
+  .day-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 8px; margin-top: 8px; }
+  .day-chip { justify-content: space-between; min-height: 38px; padding: 5px 10px; }
+  .day-chip[disabled] { opacity: 0.38; cursor: default; pointer-events: none; }
   .load-more { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 54px; padding: 12px 0 6px; }
   .vgrid { position: relative; width: 100%; }
   .vblock { position: absolute; left: 0; right: 0; }

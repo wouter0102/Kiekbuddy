@@ -181,6 +181,7 @@ export interface PhotoFilter {
   volume_id?: string | null;
   year?: number | null;
   month?: number | null;
+  day?: number | null;
   unknown_date?: boolean;
   search?: string | null;
   /** Physical folder path on the volume (`""` = drive root). */
@@ -317,6 +318,8 @@ export interface LibraryOverview {
   years: [number, number][];
   /** `[year, month, count]` for months with photos. */
   months: [number, number, number][];
+  /** `[year, month, day, count]` for days with photos. */
+  days: [number, number, number, number][];
   unknown_date_count: number;
   open_questions: number;
 }

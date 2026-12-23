@@ -393,6 +393,9 @@ pub struct PhotoFilter {
     pub volume_id: Option<String>,
     pub year: Option<i32>,
     pub month: Option<u32>,
+    /// Specific day of month (with `year` and `month`), 1-31.
+    #[serde(default)]
+    pub day: Option<u32>,
     /// Only photos without a reliable date.
     #[serde(default)]
     pub unknown_date: bool,

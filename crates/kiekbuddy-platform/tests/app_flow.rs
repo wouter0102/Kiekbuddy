@@ -268,6 +268,56 @@ fn detached_scan_on_separate_wal_connection_is_visible_to_service() {
 }
 
 #[test]
+fn library_filters_by_specific_day_and_overview_lists_days() {
+    let mut env = build_env();
+    // Drive A already holds one EXIF-dated photo: 2024-07-15 11:00.
+    env.svc.scan_volume("fake:A").unwrap();
+    let day = env
+        .svc
+        .library(&PhotoFilter {
+            year: Some(2024),
+            month: Some(7),
+            day: Some(15),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(day.len(), 1);
+    assert_eq!(
+        day[0].photo.rel_path,
+        "Foto's/2024/2024-06/IMG_2024_DUP.JPG"
+    );
+    let other_day = env
+        .svc
+        .library(&PhotoFilter {
+            year: Some(2024),
+            month: Some(7),
+            day: Some(14),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(other_day.is_empty());
+    // Viewer context honours the same day filter.
+    let ids = env
+        .svc
+        .viewer_context(
+            &PhotoFilter {
+                year: Some(2024),
+                month: Some(7),
+                day: Some(15),
+                ..Default::default()
+            },
+            2000,
+        )
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    let overview = env.svc.overview().unwrap();
+    assert!(overview
+        .days
+        .iter()
+        .any(|&(y, m, d, count)| y == 2024 && m == 7 && d == 15 && count == 1));
+}
+
+#[test]
 fn detached_job_writes_on_its_own_connection_and_progress_is_lightweight() {
     let dir = tempfile::tempdir().unwrap();
     let card = dir.path().join("card");

@@ -107,6 +107,10 @@ export const nl = {
   'library.contextDrive': 'Schijf: {name}',
   'library.contextYear': 'Jaar: {year}',
   'library.contextMonth': 'Maand: {date}',
+  'library.contextDay': 'Dag: {date}',
+  'library.pickDay': 'Kies een dag (of laat leeg voor de hele maand)',
+  'library.wholeMonth': 'Hele maand',
+  'library.dateDayAria': 'Kies een dag',
 
   // ---- viewer -------------------------------------------------------------------
   'viewer.defaultContext': "Mijn foto's",
@@ -579,6 +583,10 @@ export const en: Record<MessageKey, string> = {
   'library.contextDrive': 'Drive: {name}',
   'library.contextYear': 'Year: {year}',
   'library.contextMonth': 'Month: {date}',
+  'library.contextDay': 'Day: {date}',
+  'library.pickDay': 'Choose a day (or leave empty for the whole month)',
+  'library.wholeMonth': 'Whole month',
+  'library.dateDayAria': 'Choose a day',
 
   // ---- viewer -------------------------------------------------------------------
   'viewer.defaultContext': 'My photos',

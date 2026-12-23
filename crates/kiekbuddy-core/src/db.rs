@@ -769,6 +769,10 @@ impl Store {
                 sql.push_str(" AND p.taken_month = ?");
                 args.push(Value::Integer(m as i64));
             }
+            if let (Some(y), Some(m), Some(d)) = (filter.year, filter.month, filter.day) {
+                sql.push_str(" AND substr(p.taken_local, 1, 10) = ?");
+                args.push(Value::Text(format!("{y:04}-{m:02}-{d:02}")));
+            }
         }
         if let Some(folder) = filter.folder.as_ref() {
             let norm = crate::pathing::normalize_rel(folder).to_lowercase();
@@ -871,6 +875,28 @@ impl Store {
                 r.get::<_, i32>(0)?,
                 r.get::<_, u32>(1)?,
                 r.get::<_, i64>(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Distinct (year, month, day) triples with photo counts for the day
+    /// picker below the month grid.
+    pub fn photo_days(&self) -> CoreResult<Vec<(i32, u32, u32, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT taken_year, taken_month, CAST(substr(taken_local, 9, 2) AS INTEGER) AS d, COUNT(*)
+             FROM photos
+             WHERE missing = 0 AND taken_year IS NOT NULL AND taken_month IS NOT NULL
+               AND taken_local IS NOT NULL AND length(taken_local) >= 10
+             GROUP BY taken_year, taken_month, d
+             ORDER BY taken_year DESC, taken_month DESC, d DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i32>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, i64>(3)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
