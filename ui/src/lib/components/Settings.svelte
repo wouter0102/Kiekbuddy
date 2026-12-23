@@ -68,12 +68,6 @@
     }
   });
 
-  function pressDigit(d: string) {
-    if (pinInput.length >= 8) return;
-    pinInput += d;
-    pinError = null;
-  }
-
   function inboxDefault(lang: string): string {
     return lang === 'nl' ? "Nieuwe foto's" : 'New photos';
   }
@@ -525,21 +519,8 @@
           disabled={pinBusy}
         />
       </label>
-      <div class="pin-dots" aria-hidden="true" style="margin-top: 12px">
-        {#each Array(8) as _, i}
-          <div class="pin-dot" class:filled={i < pinInput.length}>{i < pinInput.length ? '●' : ''}</div>
-        {/each}
-      </div>
       <p id="pin-count" class="small muted pin-count" aria-live="polite">{t('settings.pinDotsAria', { n: pinInput.length })}</p>
       {#if pinError}<p class="callout err" role="alert" style="margin: 12px 0 0">{pinError}</p>{/if}
-      <div class="pin-pad" style="margin-top: 16px">
-        {#each ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as d}
-          <button type="button" class="btn btn-secondary" onclick={() => pressDigit(d)}>{d}</button>
-        {/each}
-        <button type="button" class="btn btn-ghost" onclick={() => { pinInput = ''; pinError = null; }} aria-label={t('settings.pinClear')}>C</button>
-        <button type="button" class="btn btn-secondary" onclick={() => pressDigit('0')}>0</button>
-        <button type="button" class="btn btn-secondary" onclick={() => (pinInput = pinInput.slice(0, -1))} aria-label={t('settings.pinBackspace')}>⌫</button>
-      </div>
       <button type="submit" class="btn btn-primary btn-lg" style="width: 100%; margin-top: 14px" disabled={!pinInput || pinBusy}>
         {#if pinBusy}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
         {t('settings.pinUnlock')}
@@ -829,10 +810,7 @@
 
 <style>
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
-  .pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-  .pin-card .pin-dots { justify-content: center; flex-wrap: wrap; }
   .pin-input { font-size: 22px; letter-spacing: 0.35em; text-align: center; min-height: 54px; }
-  .pin-dot.filled { background: var(--primary-soft); border-color: var(--primary); }
   .pin-count { text-align: center; margin: 8px 0 0; }
   .question-row { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-bottom: 1px dashed var(--border); }
   .question-row:last-of-type { border-bottom: none; }
