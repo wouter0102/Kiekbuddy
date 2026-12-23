@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import type { Album, Backend, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
+  import type { Backend, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
   import CardThumb from './CardThumb.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
-  import { photoCount, formatBytes, formatDate, formatMonth, formatGB } from '../format';
+  import { photoCount, formatBytes, formatDate, formatGB } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { enterDialog, trapTabKey } from '../a11y';
@@ -13,7 +13,6 @@
     volumeId: initialVolumeId,
     volumes = [],
     settings = null,
-    albums,
     onDone,
   }: {
     backend: Backend;
@@ -21,11 +20,10 @@
     volumeId: string | null;
     volumes?: ConnectedVolume[];
     settings?: Settings | null;
-    albums: Album[];
     onDone: () => Promise<void> | void;
   } = $props();
 
-  type Step = 'source' | 'scanning' | 'card' | 'choose' | 'album' | 'confirm' | 'conflict' | 'copying' | 'paused' | 'done' | 'ejected' | 'eject_failed';
+  type Step = 'source' | 'scanning' | 'card' | 'choose' | 'confirm' | 'conflict' | 'copying' | 'paused' | 'done' | 'ejected' | 'eject_failed';
 
   let step = $state<Step>('scanning');
   let activeId = $state<string | null>(initialVolumeId);
@@ -128,17 +126,6 @@
   let scanError = $state<string | null>(null);
   let selected = $state<Set<string>>(new Set());
 
-  // ---- album ("map") step -----------------------------------------------------
-  // One decision at a time: first choose "Nieuwe map" / "Bestaande map" / "Zonder map".
-  // Only the chosen path shows its own screen (name input or existing tiles).
-  let albumList = $state<Album[]>([...albums]);
-  let albumMode = $state<'pick' | 'new' | 'existing'>('pick');
-  let albumId = $state<number | null>(null);
-  let newAlbumName = $state('');
-  let similarAlbum = $state<Album | null>(null);
-  let creatingAlbum = $state(false);
-  let albumError = $state<string | null>(null);
-
   let plan = $state<IngestPlan | null>(null);
   let planLoading = $state(false);
   let planError = $state<string | null>(null);
@@ -181,7 +168,7 @@
     return out;
   });
 
-  // progress dots: card → choose → album → confirm → copying → done
+  // progress dots: card → choose → confirm → copying → done
   let stepIndex = $derived.by(() => {
     switch (step) {
       case 'source':
@@ -190,23 +177,20 @@
         return 0;
       case 'choose':
         return 1;
-      case 'album':
-        return 2;
       case 'confirm':
       case 'conflict':
-        return 3;
+        return 2;
       case 'copying':
       case 'paused':
-        return 4;
+        return 3;
       default:
-        return 5;
+        return 4;
     }
   });
-  const DOT_COUNT = 6;
+  const DOT_COUNT = 5;
 
   let chosenCount = $derived(selected.size);
   let currentConflict = $derived<ConflictItem | null>(plan && plan.conflicts.length ? plan.conflicts[conflictIdx] ?? null : null);
-  let albumName = $derived(albumId != null ? albumList.find((a) => a.id === albumId)?.name ?? null : null);
   let canLeave = $derived(step !== 'copying' && step !== 'scanning');
 
   let cardTitle = $derived.by(() => {
@@ -221,23 +205,13 @@
     }
     return parts.join(' · ');
   });
-  let suggestedName = $derived(suggestAlbumName());
   let confirmSentence = $derived(
-    plan
-      ? plan.album
-        ? t('wizard.putInMap', { count: photoCount(plan.selected_count), name: plan.album.name })
-        : t('wizard.putNoMap', { count: photoCount(plan.selected_count) })
-      : ''
+    plan ? t('wizard.putNoMap', { count: photoCount(plan.selected_count) }) : ''
   );
   let doneSentence = $derived.by(() => {
     if (!outcome) return '';
     const one = outcome.done === 1;
     const count = one ? 1 : outcome.done;
-    if (albumName) {
-      return one
-        ? t('wizard.doneSavedInMapOne', { name: albumName })
-        : t('wizard.doneSavedInMapMany', { n: count, name: albumName });
-    }
     return one ? t('wizard.doneSavedNoMapOne') : t('wizard.doneSavedNoMapMany', { n: count });
   });
 
@@ -256,40 +230,11 @@
     try {
       scan = await backend.card_scan(id);
       selected = new Set(scan.photos.map((p) => p.rel_path));
-      backend.albums().then((a) => (albumList = a)).catch(() => {});
       step = 'card';
     } catch (e) {
       scanError = errorMessage(e);
       step = 'card';
     }
-  }
-
-  /** Friendly new-map name from the capture dates, e.g. "Juli 2026", "2026", "2025–2026". */
-  function suggestAlbumName(): string {
-    if (!scan) return t('wizard.defaultMapName');
-    const dated = scan.photos.filter((p) => selected.has(p.rel_path) && p.taken_year != null && p.taken_month != null);
-    let base = t('common.unknownDate');
-    if (dated.length > 0) {
-      const yms = new Set(dated.map((p) => `${p.taken_year}-${p.taken_month}`));
-      const years = [...new Set(dated.map((p) => p.taken_year!))].sort((a, b) => a - b);
-      if (yms.size === 1) {
-        const [y, m] = [...yms][0].split('-').map(Number);
-        const s = formatMonth(y, m);
-        base = s.charAt(0).toUpperCase() + s.slice(1);
-      } else if (years.length === 1) {
-        base = String(years[0]);
-      } else {
-        base = `${years[0]}–${years[years.length - 1]}`;
-      }
-    }
-    const taken = new Set(albumList.map((a) => a.name.toLowerCase()));
-    let name = base;
-    let n = 2;
-    while (taken.has(name.toLowerCase())) {
-      name = `${base} (${n})`;
-      n++;
-    }
-    return name;
   }
 
   function toggle(rel: string) {
@@ -311,80 +256,12 @@
     queueMicrotask(() => pickScrollEl?.scrollTo({ top: 0 }));
   }
 
-  // ---- map ("album") step -------------------------------------------------------
-  function startNewMap() {
-    albumId = null;
-    newAlbumName = suggestAlbumName();
-    similarAlbum = null;
-    albumError = null;
-    albumMode = 'new';
-  }
-  function startExistingMap() {
-    if (albumList.length === 0) return;
-    similarAlbum = null;
-    albumMode = 'existing';
-  }
-  function backToPick() {
-    albumMode = 'pick';
-    albumError = null;
-    similarAlbum = null;
-  }
-  async function withoutMap() {
-    albumId = null;
-    await goConfirm();
-  }
-  async function checkSimilar() {
-    const name = newAlbumName.trim();
-    if (!name) {
-      similarAlbum = null;
-      return;
-    }
-    try {
-      const s = await backend.find_similar_album(name);
-      similarAlbum = s && s.name.toLowerCase() !== name.toLowerCase() ? s : null;
-    } catch {
-      similarAlbum = null;
-    }
-  }
-  async function confirmNewAlbum(useSimilar: boolean) {
-    albumError = null;
-    const name = newAlbumName.trim();
-    if (useSimilar && similarAlbum) {
-      albumId = similarAlbum.id;
-      await goConfirm();
-      return;
-    }
-    if (!name) {
-      albumError = t('library.typeNameFirst');
-      return;
-    }
-    creatingAlbum = true;
-    try {
-      const a = await backend.create_album(name, 'client');
-      albumList = await backend.albums();
-      albumId = a.id;
-      await goConfirm();
-    } catch (e) {
-      albumError = errorMessage(e);
-    } finally {
-      creatingAlbum = false;
-    }
-  }
-  async function pickExisting(a: Album) {
-    albumId = a.id;
-    await goConfirm();
-  }
-  function backToAlbum() {
-    step = 'album';
-    albumMode = 'pick';
-  }
-
   async function goConfirm() {
     if (chosenCount === 0) return;
     planLoading = true;
     planError = null;
     try {
-      plan = await backend.plan_ingest(sourceId(), [...selected], albumId, destinationId);
+      plan = await backend.plan_ingest(sourceId(), [...selected], null, destinationId);
       conflictIdx = 0;
       keepDups = [];
       step = 'confirm';
@@ -424,7 +301,7 @@
     step = 'copying';
     jobBusy = true;
     try {
-      const job = await backend.start_ingest(sourceId(), [...selected], albumId, keepDups, destinationId);
+      const job = await backend.start_ingest(sourceId(), [...selected], null, keepDups, destinationId);
       jobId = job.id;
       await runJob(job.id);
     } catch (e) {
@@ -653,88 +530,14 @@
         <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
           <button class="btn btn-secondary" onclick={() => (step = 'card')}>{t('common.back')}</button>
           <span class="push"></span>
-          <button class="btn btn-primary btn-lg" disabled={chosenCount === 0} onclick={() => { backToPick(); step = 'album'; }}>{t('common.next')}</button>
+          <button class="btn btn-primary btn-lg" disabled={chosenCount === 0} onclick={goConfirm}>{t('common.next')}</button>
         </div>
-      {:else if step === 'album'}
-        {#if albumMode === 'pick'}
-          <h1>{t('wizard.mapQuestion')}</h1>
-          <div class="choice-list">
-            <button class="tile choice" onclick={startNewMap}>
-              <span class="tile-icon" aria-hidden="true">＋</span>
-              <span class="choice-text">
-                <span class="tile-title">{t('wizard.mapNew')}</span>
-                <span class="tile-sub">{t('wizard.mapNewSub', { name: suggestedName })}</span>
-              </span>
-            </button>
-            <button class="tile choice" disabled={albumList.length === 0} onclick={startExistingMap}>
-              <span class="tile-icon" aria-hidden="true">📁</span>
-              <span class="choice-text">
-                <span class="tile-title">{t('wizard.mapExisting')}</span>
-                <span class="tile-sub">{albumList.length === 0 ? t('wizard.mapExistingNone') : t('wizard.mapExistingPick')}</span>
-              </span>
-            </button>
-            <button class="tile choice" onclick={withoutMap}>
-              <span class="tile-icon" aria-hidden="true">📥</span>
-              <span class="choice-text">
-                <span class="tile-title">{t('wizard.mapNone')}</span>
-                <span class="tile-sub">{t('wizard.mapNoneSub')}</span>
-              </span>
-            </button>
-          </div>
-          <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={() => (step = 'choose')}>{t('common.back')}</button>
-          </div>
-        {:else if albumMode === 'new'}
-          <h1>{t('wizard.newMapTitle')}</h1>
-          <p class="meta">{t('wizard.newMapMeta')}</p>
-          <div class="row wrap">
-            <input
-              class="input grow"
-              style="min-width: 240px"
-              placeholder={t('library.newMapPlaceholder')}
-              aria-label={t('library.newMapAria')}
-              bind:value={newAlbumName}
-              oninput={checkSimilar}
-              onkeydown={(e) => { if (e.key === 'Enter' && !similarAlbum) confirmNewAlbum(false); }}
-            />
-            {#if similarAlbum}
-              <button class="btn btn-secondary" onclick={() => confirmNewAlbum(true)}>{t('library.yesSimilar', { name: similarAlbum.name })}</button>
-              <button class="btn btn-primary" disabled={creatingAlbum} onclick={() => confirmNewAlbum(false)}>{t('library.noNew')}</button>
-            {:else}
-              <button class="btn btn-primary btn-lg" disabled={creatingAlbum || !newAlbumName.trim()} onclick={() => confirmNewAlbum(false)}>
-                {#if creatingAlbum}<span class="spinner" style="border-color: rgba(255, 255, 255, 0.4); border-top-color: #fff"></span>{/if}
-                {t('common.next')}
-              </button>
-            {/if}
-          </div>
-          {#if similarAlbum}
-            <p class="small" style="margin: 10px 0 0">{t('library.didYouMeanPrefix')} <strong>{similarAlbum.name}</strong>{t('library.didYouMeanSuffix')}</p>
-          {/if}
-          {#if albumError}<p class="callout err" style="margin: 10px 0 0">{albumError}</p>{/if}
-          <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={backToPick}>{t('common.back')}</button>
-          </div>
-        {:else}
-          <h1>{t('wizard.chooseMapTitle')}</h1>
-          <div class="tile-grid scroll-tiles">
-            {#each albumList as a (a.id)}
-              <button class="tile" onclick={() => pickExisting(a)}>
-                <span class="tile-icon" aria-hidden="true">📁</span>
-                <span class="tile-title">{a.name}</span>
-                <span class="tile-sub">{photoCount(a.photo_count)}</span>
-              </button>
-            {/each}
-          </div>
-          <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={backToPick}>{t('common.back')}</button>
-          </div>
-        {/if}
       {:else if step === 'confirm'}
         <h1>{t('wizard.confirmTitle')}</h1>
         {#if planError}
           <div class="callout err">{planError}</div>
           <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={backToAlbum}>{t('common.back')}</button>
+            <button class="btn btn-secondary" onclick={() => (step = 'choose')}>{t('common.back')}</button>
           </div>
         {:else if plan}
           <div class="summary-box">
@@ -756,7 +559,7 @@
             </div>
           {/if}
           <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={backToAlbum}>{t('common.back')}</button>
+            <button class="btn btn-secondary" onclick={() => (step = 'choose')}>{t('common.back')}</button>
             <span class="push"></span>
             {#if plan.can_start}
               <button class="btn btn-primary btn-lg" onclick={onConfirmClick}>{t('wizard.yesPut')}</button>

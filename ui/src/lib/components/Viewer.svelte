@@ -591,10 +591,6 @@
           <span class="v">{cur.photo.taken_local ? formatDateTime(cur.photo.taken_local) : t('common.unknownDate')}</span>
         </div>
         <div class="info-row">
-          <span class="k">{t('viewer.map')}</span>
-          <span class="v">{cur.album_names.length ? cur.album_names.join(', ') : t('viewer.noMap')}</span>
-        </div>
-        <div class="info-row">
           <span class="k">{t('viewer.drive')}</span>
           <span class="v">
             {cur.volume_name}

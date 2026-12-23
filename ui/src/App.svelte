@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
   import { getBackend } from './lib/api';
-  import type { Album, Backend, LibraryItem, LibraryOverview, PhotoFilter, Settings } from './lib/types';
+  import type { Backend, LibraryItem, LibraryOverview, PhotoFilter, Settings, UpdateInfo } from './lib/types';
   import Library from './lib/components/Library.svelte';
   import Viewer from './lib/components/Viewer.svelte';
   import IngestWizard from './lib/components/IngestWizard.svelte';
@@ -20,7 +20,6 @@
   let route = $state<Route>('home');
 
   let overview = $state<LibraryOverview | null>(null);
-  let albums = $state<Album[]>([]);
   let settings = $state<Settings | null>(null);
 
   let viewer = $state<{ items: LibraryItem[]; startIndex: number; contextLabel: string } | null>(null);
@@ -32,12 +31,23 @@
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let polling = false;
 
+  // Updates are checked quietly in the background: shortly after start and
+  // every few hours while the app stays open. A calm strip offers one click to
+  // install; nothing downloads or restarts until the user asks for it.
+  let pendingUpdate = $state<UpdateInfo | null>(null);
+  let updateBannerDismissed = $state(false);
+  let updateInstalling = $state(false);
+  let updateKickoff: ReturnType<typeof setTimeout> | null = null;
+  let updateTimer: ReturnType<typeof setInterval> | null = null;
+
   onMount(async () => {
     try {
       backend = await getBackend();
       await refreshAll();
       ready = true;
       pollTimer = setInterval(pollVolumes, 2000);
+      updateKickoff = setTimeout(() => void checkUpdateAuto(), 6000);
+      updateTimer = setInterval(() => void checkUpdateAuto(), 6 * 60 * 60 * 1000);
     } catch (e) {
       bootError = errorMessage(e);
     }
@@ -45,7 +55,32 @@
 
   onDestroy(() => {
     if (pollTimer) clearInterval(pollTimer);
+    if (updateKickoff) clearTimeout(updateKickoff);
+    if (updateTimer) clearInterval(updateTimer);
   });
+
+  async function checkUpdateAuto() {
+    if (!backend || updateInstalling) return;
+    try {
+      const info = await backend.check_update();
+      if (info && info.installable) pendingUpdate = info;
+    } catch {
+      /* offline or update server unreachable: stay quiet */
+    }
+  }
+
+  async function installPendingUpdate() {
+    if (!backend || updateInstalling) return;
+    updateInstalling = true;
+    try {
+      await backend.install_update();
+      toast(t('settings.updateRestarting'), 'info', 8000);
+    } catch (e) {
+      toast(t('settings.updateError', { error: errorMessage(e) }), 'err');
+    } finally {
+      updateInstalling = false;
+    }
+  }
 
   // Follow the saved language setting (default English). Only react when the
   // saved value actually changes: refreshing settings (e.g. after handling a
@@ -64,9 +99,8 @@
 
   async function refreshAll() {
     if (!backend) return;
-    const [ov, al, st] = await Promise.all([backend.app_overview(), backend.albums(), backend.settings()]);
+    const [ov, st] = await Promise.all([backend.app_overview(), backend.settings()]);
     overview = ov;
-    albums = al;
     settings = st;
   }
 
@@ -182,15 +216,24 @@
       </div>
     </header>
 
+    {#if pendingUpdate && !updateBannerDismissed}
+      <div class="update-strip" role="status">
+        <span aria-hidden="true">⬆</span>
+        <span class="grow">{t('settings.updateAvailable', { version: pendingUpdate.version })}</span>
+        <button class="btn btn-primary btn-sm" disabled={updateInstalling} onclick={installPendingUpdate}>
+          {updateInstalling ? t('settings.updateInstalling') : t('settings.updateInstall')}
+        </button>
+        <button class="btn btn-ghost btn-sm" onclick={() => (updateBannerDismissed = true)}>{t('app.updateLater')}</button>
+      </div>
+    {/if}
+
     <main class="main">
       {#if route === 'home'}
         <Library
           {backend}
           {overview}
-          {albums}
           onOpenViewer={openViewer}
           onOpenWizard={openWizard}
-          onRefresh={onChanged}
         />
       {:else if route === 'drives'}
         <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} />
@@ -212,7 +255,6 @@
       volumeId={wizardVolumeId}
       volumes={overview?.volumes ?? []}
       {settings}
-      {albums}
       onDone={wizardDone}
     />
   {/if}
@@ -242,6 +284,7 @@
   .boot, .boot-error { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; color: var(--muted); }
   .boot-error .card { max-width: 520px; text-align: center; }
   .topbar-right { gap: 4px; }
+  .update-strip { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; width: calc(100% - 32px); max-width: 1124px; margin: 14px auto 0; padding: 12px 16px; background: var(--primary-soft); border: 1.5px solid var(--border-strong); border-radius: var(--radius-card); font-size: 17px; }
   @media (max-width: 1040px) {
     .topbar-right .nav-btn { padding: 10px 8px; font-size: 15px; }
   }

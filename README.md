@@ -59,9 +59,9 @@ first use.
 
 | Place | What happens |
 |---|---|
-| **My photos** (*Mijn foto's*; home) | The home screen is the library itself: title + count, search, date/map/drive filters and the gallery of all indexed photos **ordered by date with month headers** (“July 2026” / “Juli 2026”). **Find by date** (*Zoeken op datum*) opens a calm inline date picker: choose a year, then a month with photo counts, to jump straight to that period (with an easy return to All dates). **Browse folders** (*Bladeren door mappen*) is a secondary view for people who organize photos in folders on their drive: choose a drive (offline drives stay browsable from the index, with cached previews), open one folder level at a time with photo counts, follow a clickable breadcrumb or “Up one level”, and see the photos stored directly in that folder; “Back to dates” returns to the previous date view and scroll position. Large collections load automatically while scrolling (infinite scroll, 200 photos per page); there is no Load more button. Videos are included (▶ Video badge; the viewer plays them in a native player, and offers “Open in another app” for unsupported codecs such as HEVC/ProRes .mov). Offline drives are shown honestly (“On Schijf C” / “Staat op Schijf C”); photos with GPS get a small 📍. When a card is connected a compact strip appears above the library: “There is a card in: …” → **Save photos** (*Foto's bewaren*) / **Not now** (*Niet nu*); a card inserted while the app is running opens the wizard by itself. |
-| **Photo viewer** | Click a photo to view it full-window: previous/next arrows on the sides (no duplicate buttons at the bottom), a counter, **Info**, **Slideshow** (*Dia*), **Big** (*Groot*), zoom/pan, and a close button top-right. The viewer context is the **whole filtered library (up to 2000 photos)**, not just the page loaded in the grid. The Info panel shows file name/path, format (e.g. RAW · CR2, JPEG, HEIC, MP4), size, preview status, date, map, drive, and **location when the photo has GPS** (coordinates + “View on the map” / “Bekijk op de kaart”; otherwise “No location” / “Geen locatie”). A close button sits top-right. Offline drives keep showing the cached preview with a short badge. The viewer has **no** delete, edit or move buttons. |
-| **Get photos off the card** (*Foto's van de kaart halen*; ingest wizard) | Starts Lightroom-style with **“Where are the new photos?”** (*Waar staan de nieuwe foto's?*): the connected cards and drives for *this* import (assigned ingest drive first with a badge, then cards, removable drives, other drives; the destination drive is skipped). Depends on what is plugged in right now — drive letters don’t matter, and “Choose another drive” (*Andere schijf kiezen*) goes back to the picker at any time. After picking: *“There are 242 photos on the card.”* (photos + videos) → pick photos in a **virtualised grid** (hundreds/thousands stay smooth) → *“Do you want to put these photos in a map?”* with three clear choices: **Yes, new map** (suggested name from the dates, e.g. *July 2026*) · **Yes, existing map** (tiles of existing maps only) · **No, without a map** → *“Just checking”* (*Even controleren*) (one sentence + “To” / “Naar” + “Your card stays as it is” / “Je kaart blijft zoals hij is”) → one plain duplicate question per conflict (*Skip · Save anyway* = *Overslaan · Toch bewaren*) → verified copy with **live progress** (*“12 of 240 done”*, polled from the journal) → *“Done!”* with **Safely eject card** (*Kaart veilig eruit halen*) and **Undo** (*Ongedaan maken*). Interrupted (card pulled, drive missing/full, failed copy) → pauses and resumes safely. |
+| **My photos** (*Mijn foto's*; home) | The home screen is the library itself: title + count, search, date/drive filters and the gallery of all indexed photos **ordered by date with month headers** (“July 2026” / “Juli 2026”). **Find by date** (*Zoeken op datum*) opens a calm inline date picker: choose a year, then a month with photo counts, to jump straight to that period (with an easy return to All dates). **Browse folders** (*Bladeren door mappen*) is a secondary view for people who organize photos in folders on their drive: choose a drive (offline drives stay browsable from the index, with cached previews), open one folder level at a time with photo counts, follow a clickable breadcrumb or “Up one level”, and see the photos stored directly in that folder; “Back to dates” returns to the previous date view and scroll position. Large collections load automatically while scrolling (infinite scroll, 200 photos per page); there is no Load more button. Videos are included (▶ Video badge; the viewer plays them in a native player, and offers “Open in another app” for unsupported codecs such as HEVC/ProRes .mov). Offline drives are shown honestly (“On Schijf C” / “Staat op Schijf C”); photos with GPS get a small 📍. When a card is connected a compact strip appears above the library: “There is a card in: …” → **Save photos** (*Foto's bewaren*) / **Not now** (*Niet nu*); a card inserted while the app is running opens the wizard by itself. |
+| **Photo viewer** | Click a photo to view it full-window: previous/next arrows on the sides (no duplicate buttons at the bottom), a counter, **Info**, **Slideshow** (*Dia*), **Big** (*Groot*), zoom/pan, and a close button top-right. The viewer context is the **whole filtered library (up to 2000 photos)**, not just the page loaded in the grid. The Info panel shows file name/path, format (e.g. RAW · CR2, JPEG, HEIC, MP4), size, preview status, date, drive, and **location when the photo has GPS** (coordinates + “View on the map” / “Bekijk op de kaart”; otherwise “No location” / “Geen locatie”). A close button sits top-right. Offline drives keep showing the cached preview with a short badge. The viewer has **no** delete, edit or move buttons. |
+| **Get photos off the card** (*Foto's van de kaart halen*; ingest wizard) | Starts Lightroom-style with **“Where are the new photos?”** (*Waar staan de nieuwe foto's?*): the connected cards and drives for *this* import (assigned ingest drive first with a badge, then cards, removable drives, other drives; the destination drive is skipped). Depends on what is plugged in right now — drive letters don’t matter, and “Choose another drive” (*Andere schijf kiezen*) goes back to the picker at any time. After picking: *“There are 242 photos on the card.”* (photos + videos), the **destination drive** is chosen right there (the default from Settings is preselected when set; otherwise the only connected drive or a clear choice) → pick photos in a **virtualised grid** (hundreds/thousands stay smooth) → *“Just checking”* (*Even controleren*) (one sentence + “To” / “Naar” + “Your card stays as it is” / “Je kaart blijft zoals hij is”) → one plain duplicate question per conflict (*Skip · Save anyway* = *Overslaan · Toch bewaren*) → verified copy with **live progress** (*“12 of 240 done”*, polled from the journal) → *“Done!”* with **Safely eject card** (*Kaart veilig eruit halen*) and **Undo** (*Ongedaan maken*). Interrupted (card pulled, drive missing/full, failed copy) → pauses and resumes safely. |
 | **Drives** (*Schijven*) | Which drives/cards exist, online or not, free space, the drive plan (which years live on which drive, with sticker text like `A · 2024`). |
 | **Done today** (*Vandaag gedaan*, inside Settings) | A plain-language receipt of what Kiekbuddy did (ingested, undone, indexed, ejected, question written/handled), shown as a card in Settings next to the technical Log instead of a main-menu item. |
 | **Help** (*Hulp*) | One-sentence answers to seven questions with deterministic search, **“Do you have a question?”** (*Heb je een vraag?*) (writes the question down for the administrator — no immediate answer needed); after saving, an **“E-mail this question to …”** (*Mail deze vraag naar …*) button opens the mail app with the question pre-filled for the administrator (when an e-mail address is set), so a question can actually reach them. The administrator’s name and **e-mail** contact (no phone number; “Email …” / “Mail …” opens the mail app), and a persistent **“I don't know”** (*Ik weet het niet*) chip on every screen. |
@@ -69,11 +69,15 @@ first use.
 
 ### The rules the core enforces (not just the UI)
 
-- **Physical layout follows time; maps (albums) are virtual.**
+- **Physical folders only — no confusing virtual maps.**
   Photos live at `Schijf\Foto's\<YYYY>\<YYYY-MM>\<original name>`; photos
-  without a reliable date go to `Foto's\Onbekende datum` (Unknown date). “Mappen”
-  (maps) are database metadata only — renaming or moving between maps moves zero
-  files. (UI term: *map/mappen*; the internal API keeps the name `album`.)
+  without a reliable date go to `Foto's\Onbekende datum` (Unknown date).
+  “Mappen” means **folders on disk** everywhere in the UI: the library browses
+  by date, and **Browse folders** (*Bladeren door mappen*) follows the real
+  folders on the drive. The earlier virtual map/album buttons and the wizard
+  map step were removed after usability feedback; existing `albums` /
+  `album_photos` rows are kept untouched in the database for reversibility,
+  but nothing in the UI creates or shows them.
 - **Year → drive plan.** The administrator approves a plan (contiguous whole-year bands
   per drive slot A–D, 10 % headroom with a 20 GiB minimum). Ingest resolves the
   capture year through the plan; a year outside the plan, a missing drive or a
@@ -85,7 +89,7 @@ first use.
   are never used as a capture date.
 - **Verified, resumable copy.** Stream to `.kiekbuddy-part-<job>-<seq>` while
   hashing (BLAKE3) → fsync → re-read and verify → journal `verified` (final name
-  + hash) → rename without replacing → commit journal + photo row + map link.
+  + hash) → rename without replacing → commit journal + photo row.
   Collisions become ` (2)`, ` (3)`… A pulled card, missing drive, full disk or
   failed verification pauses; completed items stay; re-running resumes, cleans
   stale temp files, adopts an already-renamed verified file instead of copying
@@ -237,7 +241,7 @@ npm run dev          # http://localhost:5173
 The mock is scaled like the real thing: **208 library photos (incl. 2 videos)** across “Schijf
 A/B/C” (C offline with cached previews; years 2019–2026) and an inserted
 “SD-kaart” (SD card) with **240 photos** (one duplicate, one without a date), an
-active drive plan, maps, a duplicate conflict and the same 200-per-page **Load
+active drive plan, a duplicate conflict and the same 200-per-page **Load
 more** behaviour — so the virtualised pick grid, source picker, pagination and
 all screens are clickable immediately. `?pin=2468` in the URL pre-sets an
 administrator PIN to review the PIN gate; setting a PIN in Settings works too
@@ -349,7 +353,7 @@ panel shows the format and preview status.
 
 ## Roadmap
 
-- **v1.5** — move photos between maps in-app; “Opruimhulp” (Cleanup helper;
+- **v1.5** — optional explicit Albums grouping (only with “Add to album” from the library) if users ask for it; “Opruimhulp” (Cleanup helper;
   preview + administrator approval + batch copy → verify → remove with journal/undo,
   modelled on `photorg`); optional offline reverse geocoding (GeoNames) for
   place names; Windows Shell (`IShellItemImageFactory`) thumbnails for
@@ -386,7 +390,6 @@ the alternatives scan were used as references for behaviour and architecture.
 | ![Folders](docs/screenshots/library-folders.png) Browse folders — indexed drives with cached previews when offline | ![Folder photos](docs/screenshots/library-folder-photos.png) Browse folders — breadcrumb, counts and photos in a folder |
 | ![Viewer with GPS info](docs/screenshots/viewer-info-gps.png) Viewer + Info (format, size, preview status, location from EXIF) | ![Video](docs/screenshots/viewer-video.png) Viewer — playing a video |
 | ![Card](docs/screenshots/wizard-card.png) Wizard — 242 photos on the card | ![Choose](docs/screenshots/wizard-choose.png) Wizard — virtualised pick grid |
-| ![Map step](docs/screenshots/wizard-map.png) Do you want to put these photos in a map? | ![Existing map](docs/screenshots/wizard-map-existing.png) Choose an existing map |
 | ![Locations](docs/screenshots/settings-locaties.png) Settings — Locations (3 steps; whole drive or chosen folders) | ![Folder browser](docs/screenshots/settings-locations-tree.png) Settings — folder browser tree (Foto's › 2024) |
 | ![Locations done](docs/screenshots/settings-locaties-after.png) Locations saved and counted with scope + progress | |
 | ![Questions](docs/screenshots/settings-questions.png) Settings — questions from users | ![Log](docs/screenshots/settings-log.png) Settings — log |
@@ -412,14 +415,17 @@ the alternatives scan were used as references for behaviour and architecture.
 - **Code signing:** releases are signed via SignPath Foundation where configured
   (see [Code signing policy](#code-signing-policy)); SmartScreen reputation may
   still take time to build for new releases.
-- **Updates in the app:** **Settings → General → Updates** shows the current
-  version and a **Check for updates** button. If a newer release exists it
-  offers **Install update** on Windows, Linux **AppImage**, **RPM** and
-  **DEB**: the signed package is downloaded, verified against the public key
-  baked into the app, installed in place and Kiekbuddy restarts. The AppImage
-  replaces its user-owned file directly; RPM/DEB ask for an administrator
-  password through the system polkit dialog (or `sudo` in a terminal). The
-  library, maps, settings, questions and log
+- **Updates in the app:** Kiekbuddy checks for updates automatically 6 seconds
+  after it starts and then every 6 hours while it stays open. When a newer
+  release exists, a calm strip at the top of the window offers **Install
+  update** (or **Later**); nothing downloads or restarts until you click it.
+  **Settings → General → Updates** also shows the current version, the same
+  offer and a **Check for updates** button. Updates install in place on
+  Windows, Linux **AppImage**, **RPM** and **DEB**: the signed package is
+  downloaded, verified against the public key baked into the app, installed
+  and Kiekbuddy restarts. The AppImage replaces its user-owned file directly;
+  RPM/DEB ask for an administrator password through the system polkit dialog
+  (or `sudo` in a terminal). The library, settings, questions and log
   (`%LOCALAPPDATA%\Kiekbuddy` on Windows, `~/.local/share/Kiekbuddy` on Linux)
   are untouched.
 - The app reads

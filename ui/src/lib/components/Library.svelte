@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { Album, Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
+  import type { Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
   import { formatMonth, formatMonthShort, photoCount } from '../format';
@@ -10,22 +10,17 @@
   let {
     backend,
     overview,
-    albums,
     onOpenViewer,
     onOpenWizard,
-    onRefresh,
   }: {
     backend: Backend;
     overview: LibraryOverview | null;
-    albums: Album[];
     onOpenViewer: (photoId: number, filter: PhotoFilter, contextLabel: string) => void;
     /** `null` = let the wizard ask which connected drive/card to use. */
     onOpenWizard: (volumeId: string | null) => void;
-    onRefresh: () => Promise<void> | void;
   } = $props();
 
   let search = $state('');
-  let albumId = $state<number | null>(null);
   let year = $state<number | null>(null);
   let month = $state<number | null>(null);
   let unknownDate = $state(false);
@@ -68,19 +63,13 @@
   // "Niet nu" on the card strip hides it for this card until it is reinserted.
   let dismissedCard = $state<string | null>(null);
 
-  let showNewAlbum = $state(false);
-  let newAlbumName = $state('');
-  let similarAlbum = $state<Album | null>(null);
-  let creatingAlbum = $state(false);
-  let creatingError = $state<string | null>(null);
-
   let cardVol = $derived(overview?.volumes.find((v) => v.looks_like_card && v.online) ?? null);
   let showCardStrip = $derived(!!cardVol && dismissedCard !== cardVol.volume.id);
 
   function buildFilter(): PhotoFilter {
     return {
       search: search.trim() || null,
-      album_id: albumId,
+      album_id: null,
       year: unknownDate ? null : year,
       month: unknownDate || year == null ? null : month,
       unknown_date: unknownDate,
@@ -237,10 +226,6 @@
   });
 
   let contextLabel = $derived.by(() => {
-    if (albumId != null) {
-      const a = albums.find((x) => x.id === albumId);
-      return a ? t('library.contextMap', { name: a.name }) : t('library.contextMapFallback');
-    }
     if (unknownDate) return t('common.unknownDate');
     if (volumeId) {
       const v = overview?.volumes.find((x) => x.volume.id === volumeId);
@@ -255,11 +240,10 @@
   });
 
   let activeFilterCount = $derived(
-    (albumId != null ? 1 : 0) + (year != null || month != null ? 1 : 0) + (unknownDate ? 1 : 0) + (volumeId ? 1 : 0) + (search.trim() ? 1 : 0)
+    (year != null || month != null ? 1 : 0) + (unknownDate ? 1 : 0) + (volumeId ? 1 : 0) + (search.trim() ? 1 : 0)
   );
 
   function clearFilters() {
-    albumId = null;
     year = null;
     month = null;
     unknownDate = false;
@@ -267,50 +251,6 @@
     search = '';
     datePickerOpen = false;
     pickerYear = null;
-  }
-
-  async function checkSimilar() {
-    const name = newAlbumName.trim();
-    if (!name) {
-      similarAlbum = null;
-      return;
-    }
-    try {
-      const s = await backend.find_similar_album(name);
-      similarAlbum = s && s.name.toLowerCase() !== name.toLowerCase() ? s : null;
-    } catch {
-      similarAlbum = null;
-    }
-  }
-
-  async function createAlbum(useSimilar: boolean) {
-    creatingError = null;
-    const name = newAlbumName.trim();
-    if (useSimilar && similarAlbum) {
-      albumId = similarAlbum.id;
-      showNewAlbum = false;
-      newAlbumName = '';
-      similarAlbum = null;
-      return;
-    }
-    if (!name) {
-      creatingError = t('library.typeNameFirst');
-      return;
-    }
-    creatingAlbum = true;
-    try {
-      const a = await backend.create_album(name, 'client');
-      await onRefresh();
-      albumId = a.id;
-      showNewAlbum = false;
-      newAlbumName = '';
-      similarAlbum = null;
-      toast(t('library.mapCreated', { name: a.name }), 'success');
-    } catch (e) {
-      creatingError = errorMessage(e);
-    } finally {
-      creatingAlbum = false;
-    }
   }
 
   function openItem(index: number) {
@@ -345,7 +285,7 @@
 
     <div class="filters">
       <input class="input search-box" type="search" placeholder={t('library.searchPlaceholder')} aria-label={t('library.searchAria')} bind:value={search} />
-      <button class="chip" class:active={albumId === null && !unknownDate && year === null && month === null && volumeId === null} onclick={() => { albumId = null; year = null; month = null; unknownDate = false; volumeId = null; datePickerOpen = false; }}>{t('library.filterAll')}</button>
+      <button class="chip" class:active={!unknownDate && year === null && month === null && volumeId === null} onclick={() => { year = null; month = null; unknownDate = false; volumeId = null; datePickerOpen = false; }}>{t('library.filterAll')}</button>
       <button class="chip date-jump" class:active={!unknownDate && (year !== null || month !== null)} aria-expanded={datePickerOpen} onclick={toggleDatePicker}>
         📅 {dateButtonLabel}
       </button>
@@ -399,43 +339,6 @@
           {/if}
           <button class="btn btn-primary btn-sm" onclick={() => (datePickerOpen = false)} disabled={pickerYear == null}>{t('common.done')}</button>
         </div>
-      </div>
-    {/if}
-
-    <div class="album-row" role="group" aria-label={t('library.mapsAria')}>
-      <button class="album-tile" class:active={albumId === null} onclick={() => (albumId = null)}>{t('library.allMaps')}</button>
-      {#each albums as a (a.id)}
-        <button class="album-tile" class:active={albumId === a.id} onclick={() => (albumId = albumId === a.id ? null : a.id)}>
-          <span>📁 {a.name}</span><span class="n">{a.photo_count}</span>
-        </button>
-      {/each}
-      <button class="album-tile new" onclick={() => (showNewAlbum = !showNewAlbum)}>{t('library.newMap')}</button>
-    </div>
-
-    {#if showNewAlbum}
-      <div class="card card-flat new-album">
-        <div class="row wrap">
-          <input
-            class="input grow"
-            style="min-width: 220px"
-            placeholder={t('library.newMapPlaceholder')}
-            aria-label={t('library.newMapAria')}
-            bind:value={newAlbumName}
-            oninput={checkSimilar}
-            onkeydown={(e) => { if (e.key === 'Enter') createAlbum(!!similarAlbum); }}
-          />
-          {#if similarAlbum}
-            <button class="btn btn-secondary" onclick={() => createAlbum(true)}>{t('library.yesSimilar', { name: similarAlbum.name })}</button>
-            <button class="btn btn-secondary" onclick={() => createAlbum(false)} disabled={creatingAlbum}>{t('library.noNew')}</button>
-          {:else}
-            <button class="btn btn-primary" onclick={() => createAlbum(false)} disabled={creatingAlbum || !newAlbumName.trim()}>{t('library.create')}</button>
-          {/if}
-          <button class="btn btn-ghost" onclick={() => { showNewAlbum = false; newAlbumName = ''; similarAlbum = null; creatingError = null; }}>{t('common.cancel')}</button>
-        </div>
-        {#if similarAlbum}
-          <p class="small" style="margin: 8px 0 0">{t('library.didYouMeanPrefix')} <strong>{similarAlbum.name}</strong>{t('library.didYouMeanSuffix')}</p>
-        {/if}
-        {#if creatingError}<p class="callout err" style="margin: 10px 0 0">{creatingError}</p>{/if}
       </div>
     {/if}
 
