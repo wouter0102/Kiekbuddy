@@ -6,8 +6,9 @@
 //!   skipped.
 //! * Identity: the filesystem **UUID** from `/dev/disk/by-uuid` when available
 //!   (stable across reboots, reconnects and mount-point changes), otherwise the
-//!   device path; when one filesystem is mounted several times (btrfs
-//!   subvolumes, bind mounts) the subvolume/mount point is appended.
+//!   device path. One physical filesystem is shown once: when it is mounted at
+//!   several places (e.g. btrfs `subvol=/root` on `/` and `subvol=/home` on
+//!   `/home`) the shallowest mount point wins.
 //! * Removable USB drives / SD cards: `/sys/class/block/<dev>/…/removable`.
 //! * Safe eject: `udisksctl unmount` followed by a best-effort
 //!   `udisksctl power-off` on the parent disk (the same thing the file manager
@@ -184,20 +185,6 @@ fn is_ignored_mount_point(mount: &str) -> bool {
         .any(|p| m == *p || m.starts_with(&format!("{p}/")))
 }
 
-/// Options like `subvol=/home` inside the mount options field.
-fn subvol_of(options: &str) -> Option<String> {
-    options.split(',').find_map(|part| {
-        part.strip_prefix("subvol=").map(|v| {
-            let cleaned = v.trim_matches('/');
-            if cleaned.is_empty() {
-                "root".to_string()
-            } else {
-                cleaned.replace('/', "_")
-            }
-        })
-    })
-}
-
 fn block_base(device: &str) -> String {
     let canon = std::fs::canonicalize(device).unwrap_or_else(|_| PathBuf::from(device));
     canon
@@ -264,6 +251,15 @@ fn statvfs_space(mount: &str) -> (u64, u64) {
     }
 }
 
+/// Number of path components in a mount point (`/` = 0, `/home` = 1).
+fn mount_depth(mount: &str) -> usize {
+    mount
+        .trim_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .count()
+}
+
 /// Build the list of real mounted volumes for `text` (split out for tests).
 fn discover_from(text: &str) -> Vec<DiscoveredVolume> {
     let entries: Vec<MountEntry> = parse_mounts(text)
@@ -277,18 +273,28 @@ fn discover_from(text: &str) -> Vec<DiscoveredVolume> {
         })
         .collect();
 
-    // How often is each device mounted (e.g. btrfs root + /home subvolumes)?
-    let mut device_counts: HashMap<String, usize> = HashMap::new();
-    for e in &entries {
+    // One physical device/filesystem can be mounted several times (e.g. btrfs
+    // subvolumes on `/` and `/home`, or bind mounts). Keep one volume per
+    // device and prefer the shallowest mount point, so Fedora's default btrfs
+    // layout appears as a single drive rooted at `/`.
+    let mut groups: Vec<MountEntry> = Vec::new();
+    let mut group_idx: HashMap<String, usize> = HashMap::new();
+    for e in entries {
         let canon = std::fs::canonicalize(&e.device).unwrap_or_else(|_| PathBuf::from(&e.device));
-        *device_counts
-            .entry(canon.to_string_lossy().to_string())
-            .or_insert(0) += 1;
+        let key = canon.to_string_lossy().to_string();
+        if let Some(&idx) = group_idx.get(&key) {
+            if mount_depth(&e.mount) < mount_depth(&groups[idx].mount) {
+                groups[idx] = e;
+            }
+        } else {
+            group_idx.insert(key, groups.len());
+            groups.push(e);
+        }
     }
 
     let mut seen_ids: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::new();
-    for e in entries {
+    for e in groups {
         let canon_device =
             std::fs::canonicalize(&e.device).unwrap_or_else(|_| PathBuf::from(&e.device));
         let base = block_base(&e.device);
@@ -302,28 +308,11 @@ fn discover_from(text: &str) -> Vec<DiscoveredVolume> {
                 .unwrap_or_else(|| base.clone())
         });
 
-        let mounted_count = device_counts
-            .get(&canon_device.to_string_lossy().to_string())
-            .copied()
-            .unwrap_or(1);
         let mut id = match &uuid {
             Some(u) => format!("vol:uuid:{u}"),
             None => format!("vol:dev:{}", e.device),
         };
-        // Several mounts of the same filesystem: make the id unique per
-        // subvolume (btrfs) or mount point, while staying stable over time.
-        if mounted_count > 1 {
-            let suffix = subvol_of(&e.options).unwrap_or_else(|| {
-                let m = e.mount.trim_matches('/');
-                if m.is_empty() {
-                    "root".to_string()
-                } else {
-                    m.replace('/', "_")
-                }
-            });
-            id = format!("{id}:{suffix}");
-        }
-        // Never emit two volumes with the same id (duplicate/bind mounts).
+        // Two different devices with a cloned UUID still need distinct ids.
         let seen = seen_ids.entry(id.clone()).or_insert(0);
         *seen += 1;
         if *seen > 1 {
@@ -463,9 +452,9 @@ proc /proc proc rw 0 0
         assert_eq!(card.device, "/dev/sdb1");
         assert_eq!(card.fstype, "vfat");
         assert_eq!(unescape_mount_field(r"a\134b\011c"), "a\\b\tc");
-        assert_eq!(subvol_of("rw,subvol=/home"), Some("home".to_string()));
-        assert_eq!(subvol_of("rw,subvol=/"), Some("root".to_string()));
-        assert_eq!(subvol_of("rw,relatime"), None);
+        assert_eq!(mount_depth("/"), 0);
+        assert_eq!(mount_depth("/home"), 1);
+        assert_eq!(mount_depth("/run/media/sam/My Card"), 4);
     }
 
     #[test]
@@ -500,6 +489,29 @@ proc /proc proc rw 0 0
         assert!(is_pseudo_fs("overlay"));
         assert!(!is_pseudo_fs("vfat"));
         assert!(!is_pseudo_fs("fuseblk"));
+    }
+
+    #[test]
+    fn one_physical_filesystem_is_listed_once() {
+        // Fedora's default btrfs layout: same partition mounted at / (subvol
+        // root) and /home (subvol home). Must be one drive rooted at /.
+        let text = r#"
+/dev/fakebtrfs / btrfs rw,relatime,subvolid=257,subvol=/root 0 0
+/dev/fakebtrfs /home btrfs rw,relatime,subvolid=256,subvol=/home 0 0
+/dev/sdz1 /run/media/sam/My\040Card vfat rw 0 0
+"#;
+        let vols = discover_from(text);
+        assert_eq!(
+            vols.len(),
+            2,
+            "{:?}",
+            vols.iter().map(|v| &v.mounted.root).collect::<Vec<_>>()
+        );
+        assert!(vols.iter().any(|v| v.mounted.root == Path::new("/")));
+        assert!(!vols.iter().any(|v| v.mounted.root == Path::new("/home")));
+        assert!(vols
+            .iter()
+            .any(|v| v.mounted.root == Path::new("/run/media/sam/My Card")));
     }
 
     #[test]

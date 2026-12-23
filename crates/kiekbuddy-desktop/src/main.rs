@@ -692,8 +692,17 @@ struct UpdateInfo {
 fn can_self_update() -> bool {
     if cfg!(windows) {
         true
-    } else {
+    } else if cfg!(target_os = "linux") {
+        // AppImage updates replace the user-owned file directly. RPM/DEB
+        // package builds use Tauri's updater integration with pkexec/`rpm -U`
+        // or `dpkg -i` (graphical administrator prompt).
         std::env::var_os("APPIMAGE").is_some()
+            || matches!(
+                tauri::utils::platform::bundle_type(),
+                Some(tauri::utils::config::BundleType::Deb | tauri::utils::config::BundleType::Rpm)
+            )
+    } else {
+        false
     }
 }
 

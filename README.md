@@ -414,12 +414,14 @@ the alternatives scan were used as references for behaviour and architecture.
   still take time to build for new releases.
 - **Updates in the app:** **Settings → General → Updates** shows the current
   version and a **Check for updates** button. If a newer release exists it
-  offers **Install update** on Windows and on the Linux **AppImage**: the signed
-  package is downloaded, verified against the public key baked into the app,
-  installed in place and Kiekbuddy restarts. The library, maps, settings,
-  questions and log (`%LOCALAPPDATA%\Kiekbuddy` on Windows,
-  `~/.local/share/Kiekbuddy` on Linux) are untouched. Linux RPM/deb installs
-  don't self-update (the Updates card says so); install the new RPM/deb.
+  offers **Install update** on Windows, Linux **AppImage**, **RPM** and
+  **DEB**: the signed package is downloaded, verified against the public key
+  baked into the app, installed in place and Kiekbuddy restarts. The AppImage
+  replaces its user-owned file directly; RPM/DEB ask for an administrator
+  password through the system polkit dialog (or `sudo` in a terminal). The
+  library, maps, settings, questions and log
+  (`%LOCALAPPDATA%\Kiekbuddy` on Windows, `~/.local/share/Kiekbuddy` on Linux)
+  are untouched.
 - The app reads
   `https://github.com/wouter0102/Kiekbuddy/releases/latest/download/latest.json`
   (written by the release workflow; contains signed entries for
@@ -448,10 +450,13 @@ the alternatives scan were used as references for behaviour and architecture.
   with a warning (unless `SIGNPATH_REQUIRED=true`). A publish job then runs
   `.github/scripts/prepare_release.py`, which checks the tag against
   `Cargo.toml` + `tauri.conf.json`, writes `latest.json` (Windows +
-  `linux-x86_64` AppImage), `SHA256SUMS.txt` and release notes (including the
-  code signing/privacy policy links), and creates the GitHub Release. It refuses
-  to release when the tag does not match the version or when a signature is
-  missing.
+  `linux-x86_64` AppImage plus `linux-x86_64-appimage`, `linux-x86_64-rpm` and
+  `linux-x86_64-deb` entries), `SHA256SUMS.txt` and release notes (including
+  the code signing/privacy policy links), and creates the GitHub Release. The
+  AppImage is repacked as a thin build using system WebKitGTK 4.1/GTK 3 (see
+  `make_thin_appimage.sh`) and all three Linux updater artifacts are signed.
+  It refuses to release when the tag does not match the version or when a
+  signature is missing.
 - `.github/workflows/ci.yml`: Linux tests/fmt, UI type-check/build, plus Tauri
   compile checks on Windows and Linux (`--no-bundle`, no signing key needed).
 - **Signing keys** (do not lose these — losing the private key means no more
@@ -473,8 +478,8 @@ the alternatives scan were used as references for behaviour and architecture.
    packages and `latest.json`, and creates the GitHub Release. When SignPath is
    configured, approve the two SignPath requests (app exe, then NSIS installer)
    in the SignPath dashboard; the workflow then signs the updater artifact and
-   publishes. Installed apps (Windows and Linux AppImage) find it on the next
-   **Check for updates** click.
+   publishes. Installed apps (Windows, Linux AppImage, RPM and DEB) find it on
+   the next **Check for updates** click.
 
 ## Videos
 

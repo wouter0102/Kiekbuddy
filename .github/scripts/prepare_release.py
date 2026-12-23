@@ -69,6 +69,12 @@ def main() -> None:
         fail(f"missing AppImage updater signature: {appimage_sig} (is TAURI_SIGNING_PRIVATE_KEY set?)")
     deb = find("artifacts/linux/Kiekbuddy_*.deb")
     rpm = find("artifacts/linux/Kiekbuddy-*.rpm")
+    deb_sig = deb + ".sig"
+    if not os.path.isfile(deb_sig):
+        fail(f"missing DEB updater signature: {deb_sig}")
+    rpm_sig = rpm + ".sig"
+    if not os.path.isfile(rpm_sig):
+        fail(f"missing RPM updater signature: {rpm_sig}")
 
     def download_url(path: str) -> str:
         return f"https://github.com/{repo}/releases/download/{tag}/{os.path.basename(path)}"
@@ -90,13 +96,25 @@ def main() -> None:
                 "signature": signature(appimage_sig),
                 "url": download_url(appimage),
             },
+            "linux-x86_64-appimage": {
+                "signature": signature(appimage_sig),
+                "url": download_url(appimage),
+            },
+            "linux-x86_64-deb": {
+                "signature": signature(deb_sig),
+                "url": download_url(deb),
+            },
+            "linux-x86_64-rpm": {
+                "signature": signature(rpm_sig),
+                "url": download_url(rpm),
+            },
         },
     }
     with open("latest.json", "w", encoding="utf-8") as f:
         json.dump(latest, f, indent=2)
         f.write("\n")
 
-    assets = [exe, exe_sig, deb, rpm, appimage, appimage_sig]
+    assets = [exe, exe_sig, deb, deb_sig, rpm, rpm_sig, appimage, appimage_sig]
     lines = [f"{sha256(path)}  {os.path.basename(path)}" for path in assets]
     with open("SHA256SUMS.txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -121,9 +139,9 @@ def main() -> None:
         "(Settings -> General -> Updates -> Check for updates).",
         "",
         "**Fedora / Linux:**",
-        f"- Install `{os.path.basename(rpm)}` with `sudo dnf install ./{os.path.basename(rpm)}` (system install).",
-        f"- Or run `{os.path.basename(appimage)}` (AppImage; supports in-app updates via Settings -> General -> Updates).",
-        f"- Also available: `{os.path.basename(deb)}` (Debian/Ubuntu).",
+        f"- Install `{os.path.basename(rpm)}` with `sudo dnf install ./{os.path.basename(rpm)}` (system install; in-app updates ask for an administrator password).",
+        f"- Or run `{os.path.basename(appimage)}` (AppImage; in-app updates via Settings -> General -> Updates, no admin needed).",
+        f"- Also available: `{os.path.basename(deb)}` (Debian/Ubuntu; in-app updates ask for an administrator password).",
         "",
         "`latest.json` contains the signed update manifests for Windows and Linux.",
         "",

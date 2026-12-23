@@ -311,7 +311,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 rpm
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 rpm squashfs-tools
       - name: Tests (core + platform)
         run: cargo test -p kiekbuddy-core -p kiekbuddy-platform
       - name: Build UI
@@ -325,21 +325,38 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@^2 build --bundles deb,rpm,appimage
-      - name: Collect packages + signatures
+      - name: Collect packages, build thin system-WebKit AppImage and sign updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           mkdir -p dist-linux
           for root in target crates/kiekbuddy-desktop/target; do
             if [ -d "$root/release/bundle" ]; then
-              find "$root/release/bundle" -type f ! -path '*/tools/*' \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.AppImage.sig' \) -exec cp -v {} dist-linux/ \;
+              find "$root/release/bundle" -type f ! -path '*/tools/*' \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp -v {} dist-linux/ \;
             fi
+          done
+          version="$(node -p 'require("./crates/kiekbuddy-desktop/tauri.conf.json").version')"
+          # Tauri's AppImage bundles Ubuntu 22.04's old WebKitGTK, which crashes
+          # on newer distros (e.g. Fedora 44 COLRv1 emoji). Use system WebKit
+          # like the DEB/RPM packages instead.
+          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool
+          appimage="$(ls dist-linux/Kiekbuddy_*.AppImage | head -n1)"
+          bash .github/scripts/make_thin_appimage.sh "$appimage" /tmp/appimagetool
+          rm -f "$appimage.sig" dist-linux/*.deb.sig dist-linux/*.rpm.sig
+          for artifact in "$appimage" dist-linux/Kiekbuddy_*.deb dist-linux/Kiekbuddy-*.rpm; do
+            npx --yes @tauri-apps/cli@^2 signer sign --app-version "$version" "$artifact"
           done
           echo "--- collected ---"
           ls -la dist-linux
           ls dist-linux/*.AppImage >/dev/null
           ls dist-linux/*.AppImage.sig >/dev/null
           ls dist-linux/*.deb >/dev/null
+          ls dist-linux/*.deb.sig >/dev/null
           ls dist-linux/*.rpm >/dev/null
+          ls dist-linux/*.rpm.sig >/dev/null
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -375,7 +392,9 @@ jobs:
             artifacts/windows/*-setup.exe \
             artifacts/windows/*-setup.exe.sig \
             artifacts/linux/*.deb \
+            artifacts/linux/*.deb.sig \
             artifacts/linux/*.rpm \
+            artifacts/linux/*.rpm.sig \
             artifacts/linux/*.AppImage \
             artifacts/linux/*.AppImage.sig \
             latest.json \

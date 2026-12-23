@@ -351,6 +351,18 @@ impl Store {
                  PRAGMA user_version = 3;",
             );
         }
+        if version < 4 {
+            // v4: <=0.1.8 exposed multiple mounts of one Linux filesystem
+            // (btrfs `...:root` / `...:home`) as separate volumes. Drop empty
+            // legacy alias rows; a volume with indexed photos is kept untouched.
+            let _ = self.conn.execute_batch(
+                "DELETE FROM volumes
+                 WHERE id GLOB 'vol:uuid:*:*'
+                   AND NOT EXISTS (SELECT 1 FROM photos WHERE photos.volume_id = volumes.id)
+                   AND NOT EXISTS (SELECT 1 FROM drives WHERE drives.volume_id = volumes.id);
+                 PRAGMA user_version = 4;",
+            );
+        }
         Ok(())
     }
 
