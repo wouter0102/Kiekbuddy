@@ -704,6 +704,12 @@ export function createMockBackend(): Backend {
       if (!view) throw new ApiError('job not found', 'not_found');
       return { job: { ...view.job }, items: view.items.map((i) => ({ ...i })), album_name: view.album_name, source_volume_name: view.source_volume_name };
     },
+    async job_progress(job_id) {
+      const view = jobs.find((j) => j.job.id === job_id);
+      if (!view) throw new ApiError('job not found', 'not_found');
+      const count = (s: string) => view.items.filter((i) => i.state === s).length;
+      return { total: view.items.length, done: count('done'), skipped: count('skipped'), failed: count('failed') };
+    },
     async undo_job(job_id): Promise<UndoReport> {
       const view = jobs.find((j) => j.job.id === job_id);
       if (!view) throw new ApiError('job not found', 'not_found');

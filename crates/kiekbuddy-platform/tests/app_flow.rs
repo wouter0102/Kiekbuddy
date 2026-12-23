@@ -241,6 +241,58 @@ fn detached_scan_on_separate_wal_connection_is_visible_to_service() {
 }
 
 #[test]
+fn detached_job_writes_on_its_own_connection_and_progress_is_lightweight() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = dir.path().join("card");
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(card.join("DCIM/100CANON")).unwrap();
+    fs::create_dir_all(&dest).unwrap();
+    testutil::write_real_exif_jpeg(
+        &card.join("DCIM/100CANON/IMG_1.JPG"),
+        [140, 90, 60],
+        800,
+        600,
+        Some("2025:08:12 12:00:00"),
+        None,
+    );
+    let db_path = dir.path().join("kiekbuddy.db");
+    let store = Store::open(&db_path).unwrap();
+    let specs = vec![
+        FakeVolumeSpec {
+            id: "fake:card".into(),
+            looks_like_card: Some(true),
+            ..FakeVolumeSpec::new("fake:card", &card, "SD-kaart")
+        },
+        FakeVolumeSpec {
+            id: "fake:dest".into(),
+            worker_name: Some("Schijf B".into()),
+            ..FakeVolumeSpec::new("fake:dest", &dest, "Schijf B")
+        },
+    ];
+    let platform = FakePlatform::new(specs);
+    let mut svc = AppService::new(store, platform.handles(), dir.path().join("cache"));
+    svc.refresh_volumes().unwrap();
+    let job = svc
+        .start_ingest_to("fake:card", None, None, Some("fake:dest"), &[])
+        .unwrap();
+
+    // A long copy runs on its own WAL connection; the service can still
+    // answer progress/library queries while the job writes.
+    let copy_store = Store::open(&db_path).unwrap();
+    let roots = svc.volume_roots();
+    let before = svc.job_progress(&job.id).unwrap();
+    assert_eq!(before.total, 1);
+    assert_eq!(before.done, 0);
+    let out = AppService::run_job_detached(&copy_store, &job.id, &roots).unwrap();
+    assert_eq!(out.state, "done");
+    assert_eq!(out.done, 1);
+    let after = svc.job_progress(&job.id).unwrap();
+    assert_eq!((after.total, after.done, after.failed), (1, 1, 0));
+    assert_eq!(svc.library(&PhotoFilter::default()).unwrap().len(), 1);
+    assert!(dest.join("Foto's/2025/2025-08/IMG_1.JPG").is_file());
+}
+
+#[test]
 fn wizard_can_choose_destination_per_import_without_settings_default() {
     let env = build_env();
     // No destination in settings and no legacy plan: explicit wizard choice works.

@@ -155,6 +155,15 @@ pub struct LibraryOverview {
     pub open_questions: i64,
 }
 
+/// Counts for lightweight ingest progress polling.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JobProgress {
+    pub total: usize,
+    pub done: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
 pub struct AppService {
     pub store: Store,
     pub platform: PlatformHandles,
@@ -1767,15 +1776,25 @@ impl AppService {
         Ok(())
     }
 
-    /// Run or resume an ingest job.
-    pub fn run_job(&mut self, job_id: &str) -> CoreResult<RunOutcome> {
-        let roots = self.roots.clone();
-        let out = copy::run_job(
-            &self.store,
+    /// Run/resume an ingest job using a caller-owned Store connection and a
+    /// snapshot of volume roots. The desktop shell uses this on a separate WAL
+    /// connection so a long copy (hundreds/thousands of photos) never holds
+    /// the service lock: browsing, progress polling and previews stay live.
+    pub fn run_job_detached(
+        store: &Store,
+        job_id: &str,
+        roots: &HashMap<String, PathBuf>,
+    ) -> CoreResult<RunOutcome> {
+        copy::run_job(
+            store,
             job_id,
             &|id| roots.get(id).cloned(),
             &mut |_, _, _| {},
-        )?;
+        )
+    }
+
+    /// Log the outcome of a job that ran detached (caller holds the lock again).
+    pub fn note_job_outcome(&mut self, job_id: &str, out: &RunOutcome) {
         self.invalidate_card_cache();
         crate::logging::info(format!(
             "job {job_id}: state={} done={} skipped={} failed={} remaining={} missing_volume={:?} error={:?}",
@@ -1784,17 +1803,66 @@ impl AppService {
         if let Some(err) = &out.error {
             crate::logging::warn(format!("job {job_id}: {err}"));
         }
+    }
+
+    /// Run or resume an ingest job (in-process; tests and core callers).
+    pub fn run_job(&mut self, job_id: &str) -> CoreResult<RunOutcome> {
+        let out = Self::run_job_detached(&self.store, job_id, &self.roots)?;
+        self.note_job_outcome(job_id, &out);
         Ok(out)
     }
 
-    /// Undo an ingest job (hash-checked removal of created files).
-    pub fn undo_job(&self, job_id: &str) -> CoreResult<UndoReport> {
-        let report = copy::undo_job(&self.store, job_id, &|id| self.roots.get(id).cloned())?;
+    /// Undo an ingest job on a caller-owned connection (desktop shell).
+    pub fn undo_job_detached(
+        store: &Store,
+        job_id: &str,
+        roots: &HashMap<String, PathBuf>,
+    ) -> CoreResult<UndoReport> {
+        copy::undo_job(store, job_id, &|id| roots.get(id).cloned())
+    }
+
+    pub fn log_undo_outcome(job_id: &str, report: &UndoReport) {
         crate::logging::info(format!(
             "job {job_id} undone: removed={} skipped_changed={} skipped_missing={} folders_pruned={}",
             report.removed, report.skipped_changed, report.skipped_missing, report.dirs_pruned
         ));
+    }
+
+    /// Undo an ingest job (hash-checked removal of created files).
+    pub fn undo_job(&self, job_id: &str) -> CoreResult<UndoReport> {
+        let report = Self::undo_job_detached(&self.store, job_id, &self.roots)?;
+        Self::log_undo_outcome(job_id, &report);
         Ok(report)
+    }
+
+    /// Lightweight counts for progress polling during a long ingest, instead
+    /// of loading all job items every 600 ms.
+    pub fn job_progress(&self, job_id: &str) -> CoreResult<JobProgress> {
+        if self.store.get_job(job_id)?.is_none() {
+            return Err(CoreError::NotFound(format!("job {job_id}")));
+        }
+        let (total, done, skipped, failed) = self.store.conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN state = 'skipped' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END), 0)
+             FROM job_items WHERE job_id = ?1",
+            [job_id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )?;
+        Ok(JobProgress {
+            total: total.max(0) as usize,
+            done: done.max(0) as usize,
+            skipped: skipped.max(0) as usize,
+            failed: failed.max(0) as usize,
+        })
     }
 
     pub fn job_items(&self, job_id: &str) -> CoreResult<Vec<JobItem>> {

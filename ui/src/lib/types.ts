@@ -275,6 +275,13 @@ export interface JobItem {
   photo_id: number | null;
 }
 
+export interface JobProgress {
+  total: number;
+  done: number;
+  skipped: number;
+  failed: number;
+}
+
 export interface JobView {
   job: Job;
   items: JobItem[];
@@ -371,6 +378,7 @@ export interface Backend {
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;
   job_view(job_id: string): Promise<JobView>;
+  job_progress(job_id: string): Promise<JobProgress>;
   undo_job(job_id: string): Promise<UndoReport>;
   recent_jobs(limit?: number): Promise<Job[]>;
   eject_volume(volume_id: string): Promise<void>;

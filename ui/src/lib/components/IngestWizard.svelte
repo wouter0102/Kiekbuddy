@@ -319,9 +319,9 @@
     // real progress ("12 van 240") instead of an endless spinner.
     const refreshProgress = async () => {
       try {
-        const view = await backend.job_view(id);
-        copyTotal = view.items.length;
-        copyDone = view.items.filter((i) => i.state === 'done' || i.state === 'skipped' || i.state === 'failed').length;
+        const p = await backend.job_progress(id);
+        copyTotal = p.total;
+        copyDone = p.done + p.skipped + p.failed;
       } catch {
         /* progress is best-effort */
       }

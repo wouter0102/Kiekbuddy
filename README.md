@@ -77,10 +77,13 @@ first use.
 | Cold 1600 px preview / cache hit | ~55 ms / ~0.05 ms |
 
 A 2,000-photo holiday import stays responsive because:
-- **Index scans run on a separate SQLite WAL connection and never hold the
-  service lock**, so browsing, thumbnails, previews and drive polling stay
-  usable while a large card/HDD is indexed. The size+mtime fast path skips
-  unchanged files on later scans (DB ~1 KB/photo).
+- **Index scans and ingest/undo jobs run on their own SQLite WAL connection
+  and never hold the service lock**, so browsing, thumbnails, previews and
+  drive polling stay usable while a large card/HDD is indexed or while 2,000
+  photos are being copied (with per-item writes to the journal and photo index).
+  Ingest progress now polls a lightweight `job_progress` count query instead of
+  loading every job item every 600 ms. The size+mtime fast path skips unchanged
+  files on later scans (DB ~1 KB/photo).
 - **Image decoding is lazy and bounded**: the webview only asks for tiles near
   the viewport (`IntersectionObserver`), JPEGs use scaled-IDCT decoding, RAW
   files use their embedded JPEG preview, thumbnails and viewer previews have
@@ -97,8 +100,17 @@ A 2,000-photo holiday import stays responsive because:
 
 These numbers are linear projections at this size; validating on a real
 2,000-photo 12–24 MP camera JPG/RAW library on an external HDD is the next
-benchmark step (library grid virtualisation is the remaining scaling work for
-50k+ catalogues).
+benchmark step.
+
+**2,000-photo ingest:** copy speed is bounded by SD/HDD throughput (each file
+is streamed to a temp file, fsynced, re-read for hash verification, then
+journalled with EXIF + partial hash and a photo row); the UI stays responsive
+throughout. **100k-photo catalogue:** the SQLite queries stay small (~100 MB
+database, indexed date filters, page of 200 still milliseconds), warm rescans
+are ~1 s, and the 3 GB cache caps disk use. What still needs work for 100k is
+the UI: true windowed virtualisation of the library grid (avoiding tens of
+thousands of DOM tiles), keyset instead of deep `OFFSET` paging, and a real
+100k/50k benchmark on target hardware.
 
 ### The rules the core enforces (not just the UI)
 

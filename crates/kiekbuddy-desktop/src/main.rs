@@ -13,8 +13,8 @@ use kiekbuddy_core::indexer::ScanStats;
 use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
 use kiekbuddy_core::service::{
-    CardScan, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobView, LibraryOverview,
-    THUMB_SIZE,
+    CardScan, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobProgress, JobView,
+    LibraryOverview, THUMB_SIZE,
 };
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
@@ -417,9 +417,28 @@ async fn start_ingest(
     .await
 }
 
+/// Run/resume an ingest job on its own SQLite connection so writing hundreds
+/// or thousands of photos to disk never holds the service lock. Progress
+/// polling (`job_progress`) and browsing remain responsive during the copy.
 #[tauri::command(rename_all = "snake_case")]
 async fn run_job(state: State<'_, Shared>, job_id: String) -> Result<RunOutcome, WireError> {
-    run_blocking(&state, move |s| s.run_job(&job_id)).await
+    let shared = state.inner().clone();
+    let (db_path, roots) = {
+        let guard = shared
+            .lock()
+            .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+        (guard.db_path.clone(), guard.svc.volume_roots())
+    };
+    tauri::async_runtime::spawn_blocking(move || -> Result<RunOutcome, WireError> {
+        let store = Store::open(&db_path).map_err(WireError::from)?;
+        let out = AppService::run_job_detached(&store, &job_id, &roots).map_err(WireError::from)?;
+        if let Ok(mut guard) = shared.lock() {
+            guard.svc.note_job_outcome(&job_id, &out);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -428,8 +447,28 @@ async fn job_view(state: State<'_, Shared>, job_id: String) -> Result<JobView, W
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn job_progress(state: State<'_, Shared>, job_id: String) -> Result<JobProgress, WireError> {
+    run_blocking(&state, move |s| s.job_progress(&job_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn undo_job(state: State<'_, Shared>, job_id: String) -> Result<UndoReport, WireError> {
-    run_blocking(&state, move |s| s.undo_job(&job_id)).await
+    let shared = state.inner().clone();
+    let (db_path, roots) = {
+        let guard = shared
+            .lock()
+            .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+        (guard.db_path.clone(), guard.svc.volume_roots())
+    };
+    tauri::async_runtime::spawn_blocking(move || -> Result<UndoReport, WireError> {
+        let store = Store::open(&db_path).map_err(WireError::from)?;
+        let report =
+            AppService::undo_job_detached(&store, &job_id, &roots).map_err(WireError::from)?;
+        AppService::log_undo_outcome(&job_id, &report);
+        Ok(report)
+    })
+    .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -963,6 +1002,7 @@ fn main() {
             start_ingest,
             run_job,
             job_view,
+            job_progress,
             undo_job,
             recent_jobs,
             eject_volume,

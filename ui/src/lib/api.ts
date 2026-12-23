@@ -50,6 +50,7 @@ export async function getBackend(): Promise<Backend> {
         call('start_ingest', { volume_id, selected, album_id, keep_duplicates, destination_volume_id }),
       run_job: (job_id: string) => call('run_job', { job_id }),
       job_view: (job_id: string) => call('job_view', { job_id }),
+      job_progress: (job_id: string) => call('job_progress', { job_id }),
       undo_job: (job_id: string) => call('undo_job', { job_id }),
       recent_jobs: (limit = 20) => call('recent_jobs', { limit }),
       eject_volume: (volume_id: string) => call('eject_volume', { volume_id }),
