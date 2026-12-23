@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount } from 'svelte';
   import type { Backend, ConnectedVolume, LibraryOverview, Question, Settings, UpdateInfo } from '../types';
   import { formatGB, photoCount } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localeTag, setLocale, getLocale } from '../i18n.svelte';
-  import { isTauri } from '../api';
   import FolderTree from './FolderTree.svelte';
   import History from './History.svelte';
+  import { indexing, startIndexing, scanStatusText, scanSummaryText } from '../state/indexing.svelte';
 
   let {
     backend,
@@ -108,30 +108,6 @@
   let locIngest = $state<string | null>(null);
   let locBusy = $state(false);
   let locStatus = $state<string | null>(null);
-  let scanList = $state<{ id: string; name: string; scope: string; state: string }[]>([]);
-  let unlistenScan: (() => void) | null = null;
-
-  onMount(() => {
-    if (!isTauri()) return;
-    import('@tauri-apps/api/event')
-      .then(({ listen }) =>
-        listen<{ volume_id: string; photos_seen: number }>('scan-progress', (e) => {
-          const { volume_id, photos_seen } = e.payload;
-          if (!scanList.some((x) => x.id === volume_id)) return;
-          scanList = scanList.map((x) =>
-            x.id === volume_id
-              ? { ...x, state: t('settings.locStateProgress', { count: photoCount(photos_seen) }) }
-              : x
-          );
-        })
-      )
-      .then((un) => { unlistenScan = un; })
-      .catch(() => {});
-  });
-
-  onDestroy(() => {
-    if (unlistenScan) unlistenScan();
-  });
 
   function modesFrom(volumes: string[], roots: Record<string, string[]>): Record<string, LocMode> {
     const out: Record<string, LocMode> = {};
@@ -161,7 +137,9 @@
   });
 
   let allVolumes = $derived<ConnectedVolume[]>(overview?.volumes ?? []);
-  let dataDrives = $derived(allVolumes.filter((v) => !v.looks_like_card));
+  // Every drive can hold photos and be a destination — including external USB
+  // hard drives that happen to contain a DCIM folder (don't hide them as cards).
+  let dataDrives = $derived(allVolumes);
   let ingestOptions = $derived(allVolumes.filter((v) => v.volume.id !== locDest));
 
   function volName(cv: ConnectedVolume): string {
@@ -225,7 +203,7 @@
 
   /** Save the three location choices, then index the ticked connected drives. */
   async function saveLocations() {
-    if (locBusy) return;
+    if (locBusy || indexing.running) return;
     const { roots, missingFolderOn } = buildRoots();
     if (missingFolderOn) {
       const msg = t('settings.locChooseFolderFirst', { name: volNameById(missingFolderOn) });
@@ -261,33 +239,14 @@
       await onChanged();
 
       // Index the ticked drives that are connected right now, one after another.
-      const targets = (overview?.volumes ?? []).filter((v) => locVolumes.includes(v.volume.id) && v.online);
-      scanList = targets.map((v) => ({
-        id: v.volume.id,
-        name: volName(v),
-        scope: scopeLabel(v.volume.id),
-        state: t('settings.locStateWaiting'),
-      }));
-      let total = 0;
-      let scanned = 0;
-      let failed = 0;
-      for (let i = 0; i < scanList.length; i++) {
-        const st = scanList[i];
-        scanList[i] = { ...st, state: t('settings.locStateCounting') };
-        try {
-          const stats = await backend.scan_volume(st.id);
-          scanList[i] = { ...st, state: t('settings.locStateCounted', { count: photoCount(stats.photos_seen) }) };
-          total += stats.photos_seen;
-          scanned++;
-        } catch (e) {
-          scanList[i] = { ...st, state: t('settings.locStateFailed', { error: errorMessage(e) }) };
-          failed++;
-        }
-      }
-      await onChanged();
-      const countLabel = photoCount(total);
-      locStatus = (scanned === 1 ? t('settings.locDoneOne', { count: countLabel }) : t('settings.locDoneMany', { count: countLabel, n: scanned })) + (failed ? t('settings.locFailedSuffix', { n: failed }) : '');
-      toast(locStatus, failed ? 'warn' : 'success', 6000);
+      // Status lives in the app-wide indexing store, so it stays visible on the
+      // home screen and is still there when Settings is opened again.
+      const targets = (overview?.volumes ?? [])
+        .filter((v) => locVolumes.includes(v.volume.id) && v.online)
+        .map((v) => ({ id: v.volume.id, name: volName(v), scope: scopeLabel(v.volume.id) }));
+      locStatus = null;
+      const summary = await startIndexing(backend, targets, onChanged);
+      toast(scanSummaryText(summary), summary.failed ? 'warn' : 'success', 6000);
     } catch (e) {
       toast(errorMessage(e), 'err');
     } finally {
@@ -332,13 +291,18 @@
   // ---- Single drive rescan (maintenance) ------------------------------------------
   let scanningId = $state<string | null>(null);
   async function rescan(volumeId: string, name: string) {
+    if (indexing.running) return;
     scanningId = volumeId;
     try {
-      const stats = await backend.scan_volume(volumeId);
-      await onChanged();
-      toast(t('settings.rescanDone', { name, count: photoCount(stats.photos_seen) }), 'success');
-    } catch (e) {
-      toast(errorMessage(e), 'err');
+      const summary = await startIndexing(
+        backend,
+        [{ id: volumeId, name, scope: t('settings.locScopeWhole') }],
+        onChanged,
+      );
+      toast(
+        summary.failed ? scanSummaryText(summary) : t('settings.rescanDone', { name, count: photoCount(summary.total) }),
+        summary.failed ? 'warn' : 'success',
+      );
     } finally {
       scanningId = null;
     }
@@ -615,18 +579,21 @@
       </div>
 
       <div class="row wrap" style="margin-top: 16px; align-items: center">
-        <button class="btn btn-primary btn-lg" disabled={locBusy} onclick={saveLocations}>
-          {#if locBusy}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
-          {locBusy ? t('settings.locBusy') : t('settings.locSave')}
+        <button class="btn btn-primary btn-lg" disabled={locBusy || indexing.running} onclick={saveLocations}>
+          {#if locBusy || indexing.running}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+          {locBusy || indexing.running ? t('settings.locBusy') : t('settings.locSave')}
         </button>
         {#if locDest === null && locVolumes.length > 0}<span class="small muted">{t('settings.locChooseDestHint')}</span>{/if}
       </div>
-      {#if scanList.length > 0}
+      {#if indexing.items.length > 0}
         <ul class="list-reset scan-list" aria-live="polite">
-          {#each scanList as s (s.id)}
-            <li class="row gap-sm wrap"><strong>{s.name}</strong><span class="small muted">{s.scope}</span><span class="small">{s.state}</span></li>
+          {#each indexing.items as s (s.id)}
+            <li class="row gap-sm wrap"><strong>{s.name}</strong><span class="small muted">{s.scope}</span><span class="small">{scanStatusText(s)}</span></li>
           {/each}
         </ul>
+      {/if}
+      {#if indexing.summary && !indexing.running}
+        <p class="callout" class:ok={!indexing.summary.failed} class:err={indexing.summary.failed > 0} style="margin-top: 10px">{scanSummaryText(indexing.summary)}</p>
       {/if}
       {#if locStatus}<p class="callout ok" style="margin-top: 10px">{locStatus}</p>{/if}
     </section>
@@ -719,7 +686,7 @@
       <h2>{t('settings.rescanTitle')}</h2>
       <p class="small muted">{t('settings.rescanSub')}</p>
       <div class="row wrap">
-        {#each allVolumes.filter((v) => v.online && !v.looks_like_card) as v (v.volume.id)}
+        {#each allVolumes.filter((v) => v.online) as v (v.volume.id)}
           <button class="btn btn-secondary" disabled={scanningId === v.volume.id} onclick={() => rescan(v.volume.id, volName(v))}>
             {#if scanningId === v.volume.id}<span class="spinner"></span>{:else}🔎{/if}
             {volName(v)}

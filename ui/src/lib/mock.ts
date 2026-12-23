@@ -584,6 +584,11 @@ export function createMockBackend(): Backend {
       return out;
     },
     async scan_volume(volume_id) {
+      // `?slowscan=1` makes the mock scan take a moment so the app-wide
+      // "Counting photos…" strip/list can be previewed when navigating away.
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('slowscan')) {
+        await new Promise((r) => setTimeout(r, 900));
+      }
       const list = volume_id === 'fake:C' ? [] : photos.filter((p) => p.photo.volume_id === volume_id);
       const by_year: Record<string, number> = {};
       for (const p of list) if (p.photo.taken_year != null) by_year[String(p.photo.taken_year)] = (by_year[String(p.photo.taken_year)] ?? 0) + 1;

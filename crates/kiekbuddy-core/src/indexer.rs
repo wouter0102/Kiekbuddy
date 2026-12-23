@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use std::time::{Duration, Instant};
+
 use walkdir::{DirEntry, WalkDir};
 
 use crate::dates::now_utc_iso;
@@ -130,6 +132,21 @@ pub fn scan_volume_in_roots(
     // get their `last_seen_at` touched, skipping EXIF parsing and hashing.
     let existing = store.photos_by_volume(volume_id)?;
     store.conn.execute_batch("BEGIN IMMEDIATE")?;
+    // Commit in short batches so a long scan of an external HDD never holds
+    // SQLite's single write lock for minutes: volume polling, card insertion
+    // and other small writes can slip in between batches.
+    let mut pending_writes: usize = 0;
+    let mut last_commit = Instant::now();
+    let flush_batch =
+        |store: &Store, pending: &mut usize, last_commit: &mut Instant| -> CoreResult<()> {
+            if *pending >= 100 || last_commit.elapsed() >= Duration::from_millis(200) {
+                store.conn.execute_batch("COMMIT")?;
+                store.conn.execute_batch("BEGIN IMMEDIATE")?;
+                *pending = 0;
+                *last_commit = Instant::now();
+            }
+            Ok(())
+        };
     let result: CoreResult<()> = (|| {
         for start in &starts {
             let skip_top_system = is_system && start == root;
@@ -176,6 +193,8 @@ pub fn scan_volume_in_roots(
                     if old.size_bytes == size_bytes && old.mtime_ns == mtime {
                         // Unchanged since the last scan: no file reads at all.
                         store.touch_photo_seen(old.id, &scan_started)?;
+                        pending_writes += 1;
+                        flush_batch(store, &mut pending_writes, &mut last_commit)?;
                         stats.photos_seen += 1;
                         stats.photos_unchanged += 1;
                         if old.taken_local.is_none() {
@@ -220,6 +239,8 @@ pub fn scan_volume_in_roots(
                     gps,
                     &scan_started,
                 )?;
+                pending_writes += 1;
+                flush_batch(store, &mut pending_writes, &mut last_commit)?;
                 stats.photos_seen += 1;
                 if md.taken_local.is_none() {
                     stats.unknown_date += 1;
@@ -291,6 +312,28 @@ mod tests {
         std::fs::write(root.join("film.mp4"), b"video").unwrap();
         testutil::write_jpeg(&root.join("$RECYCLE.BIN/oud.jpg"), [1, 2, 3]);
         testutil::write_jpeg(&root.join("System Volume Information/oud.jpg"), [1, 2, 3]);
+    }
+
+    #[test]
+    fn scan_commits_in_batches_and_finds_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        let folder = root.join("foto's");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..130 {
+            testutil::write_jpeg(
+                &folder.join(format!("IMG_{i:04}.jpg")),
+                [(i % 255) as u8, 40, 60],
+            );
+        }
+        let mut store = Store::open_in_memory().unwrap();
+        let stats = scan_volume(&mut store, "fake:drive", &root, &mut |_, _| {}).unwrap();
+        assert_eq!(stats.photos_seen, 130);
+        assert_eq!(store.count_photos().unwrap(), 130);
+        // Warm rescan uses the same batched path for unchanged rows.
+        let warm = scan_volume(&mut store, "fake:drive", &root, &mut |_, _| {}).unwrap();
+        assert_eq!(warm.photos_seen, 130);
+        assert_eq!(warm.photos_unchanged, 130);
     }
 
     #[test]

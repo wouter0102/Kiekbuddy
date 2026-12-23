@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { getBackend } from './lib/api';
+  import { getBackend, isTauri } from './lib/api';
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter, Settings, UpdateInfo } from './lib/types';
   import Library from './lib/components/Library.svelte';
   import Viewer from './lib/components/Viewer.svelte';
@@ -11,6 +11,7 @@
   import { toastState, dismissToast, toast, errorMessage } from './lib/state/toasts.svelte';
   import { clearImageCache } from './lib/state/images';
   import { t, setLocale } from './lib/i18n.svelte';
+  import { indexing, updateScanProgress, dismissIndexing, activeScanText, scanSummaryText } from './lib/state/indexing.svelte';
 
   type Route = 'home' | 'drives' | 'help' | 'settings';
 
@@ -39,6 +40,7 @@
   let updateInstalling = $state(false);
   let updateKickoff: ReturnType<typeof setTimeout> | null = null;
   let updateTimer: ReturnType<typeof setInterval> | null = null;
+  let unlistenScan: (() => void) | null = null;
 
   onMount(async () => {
     try {
@@ -46,6 +48,16 @@
       await refreshAll();
       ready = true;
       pollTimer = setInterval(pollVolumes, 2000);
+      if (isTauri()) {
+        import('@tauri-apps/api/event')
+          .then(({ listen }) =>
+            listen<{ volume_id: string; photos_seen: number }>('scan-progress', (e) => {
+              updateScanProgress(e.payload.volume_id, e.payload.photos_seen);
+            }),
+          )
+          .then((un) => { unlistenScan = un; })
+          .catch(() => {});
+      }
       updateKickoff = setTimeout(() => void checkUpdateAuto(), 6000);
       updateTimer = setInterval(() => void checkUpdateAuto(), 6 * 60 * 60 * 1000);
     } catch (e) {
@@ -57,6 +69,7 @@
     if (pollTimer) clearInterval(pollTimer);
     if (updateKickoff) clearTimeout(updateKickoff);
     if (updateTimer) clearInterval(updateTimer);
+    if (unlistenScan) unlistenScan();
   });
 
   async function checkUpdateAuto() {
@@ -224,6 +237,24 @@
           {updateInstalling ? t('settings.updateInstalling') : t('settings.updateInstall')}
         </button>
         <button class="btn btn-ghost btn-sm" onclick={() => (updateBannerDismissed = true)}>{t('app.updateLater')}</button>
+      </div>
+    {/if}
+
+    {#if route !== 'settings' && indexing.items.length > 0 && !indexing.dismissed}
+      <div class="update-strip indexing-strip" role="status" aria-live="polite">
+        {#if indexing.running}<span class="spinner" style="width: 20px; height: 20px"></span>{/if}
+        <span class="grow">
+          {#if indexing.running}
+            <strong>{t('app.countingTitle')}</strong> — {activeScanText()}
+          {:else if indexing.summary}
+            {scanSummaryText(indexing.summary)}
+          {/if}
+        </span>
+        {#if indexing.running}
+          <button class="btn btn-secondary btn-sm" onclick={() => go('settings')}>{t('app.countingOpen')}</button>
+        {:else}
+          <button class="btn btn-ghost btn-sm" onclick={dismissIndexing} aria-label={t('app.countingDismiss')}>×</button>
+        {/if}
       </div>
     {/if}
 

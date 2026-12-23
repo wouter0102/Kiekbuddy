@@ -81,9 +81,11 @@ A 2,000-photo holiday import stays responsive because:
   and never hold the service lock**, so browsing, thumbnails, previews and
   drive polling stay usable while a large card/HDD is indexed or while 2,000
   photos are being copied (with per-item writes to the journal and photo index).
-  Ingest progress now polls a lightweight `job_progress` count query instead of
-  loading every job item every 600 ms. The size+mtime fast path skips unchanged
-  files on later scans (DB ~1 KB/photo).
+  The index scan commits in short batches (≤100 files / 200 ms) so it never
+  holds SQLite's write lock for the whole scan; a card inserted while counting
+  is still detected and persisted. Ingest progress now polls a lightweight
+  `job_progress` count query instead of loading every job item every 600 ms.
+  The size+mtime fast path skips unchanged files on later scans (DB ~1 KB/photo).
 - **Image decoding is lazy and bounded**: the webview only asks for tiles near
   the viewport (`IntersectionObserver`), JPEGs use scaled-IDCT decoding, RAW
   files use their embedded JPEG preview, thumbnails and viewer previews have
@@ -95,6 +97,14 @@ A 2,000-photo holiday import stays responsive because:
 - **Idle polling is quiet**: the 2-second drive check only writes/logs when a
   drive or its free space actually changed, instead of writing and logging on
   every poll.
+- **Counting photos stays visible everywhere:** the scan queue and progress
+  live in an app-wide state (fed by `scan-progress` events), so going to **My
+  photos** shows a calm “Counting photos — …” strip, and reopening **Settings**
+  shows the same per-drive list (waiting / counting / done / failed) instead of
+  an empty screen. All connected drives — including external USB hard drives
+  that contain a `DCIM` backup folder — appear in Locations (index folders,
+  destination, transfer drive) and in the wizard; only removable media with
+  `DCIM` is treated as a camera card.
 - **The library grid is windowed (virtualised)**: only the month headers and
   rows near the viewport are mounted (typically 13–20 DOM tiles regardless of
   library size) inside a positioned spacer, so scrolling never accumulates

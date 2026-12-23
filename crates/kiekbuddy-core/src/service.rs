@@ -428,6 +428,13 @@ impl AppService {
 
         let mut changed = false;
         for m in &mounted {
+            // In-memory state first: a card/drive is visible to the wizard even
+            // if persisting its row has to wait for the write lock.
+            self.roots.insert(m.id.clone(), m.root.clone());
+            if m.looks_like_card {
+                self.card_like.insert(m.id.clone());
+            }
+            online_ids.insert(m.id.clone());
             let mut vol = m.to_volume(&now);
             if vol.worker_name.is_none() {
                 vol.worker_name = existing.get(&m.id).and_then(|v| v.worker_name.clone());
@@ -461,11 +468,6 @@ impl AppService {
                 self.store.upsert_volume(&vol)?;
                 changed = true;
             }
-            self.roots.insert(m.id.clone(), m.root.clone());
-            if m.looks_like_card {
-                self.card_like.insert(m.id.clone());
-            }
-            online_ids.insert(m.id.clone());
         }
         // Simple setup: one volume can be marked as the usual "ingest" drive
         // (assigned by stable volume id, not by letter). It is then treated as
@@ -489,13 +491,29 @@ impl AppService {
         }
         let result = self.connected_volumes()?;
         let summary = format!(
-            "{} found ({} online), cards: {}",
+            "{} found ({} online), cards: {}, drives: {}",
             result.len(),
             result.iter().filter(|v| v.online).count(),
             result
                 .iter()
                 .filter(|v| v.looks_like_card && v.online)
                 .map(|v| v.volume.display_name())
+                .collect::<Vec<_>>()
+                .join(", "),
+            result
+                .iter()
+                .filter(|v| v.online)
+                .map(|v| format!(
+                    "{} {}{}{}",
+                    v.volume.display_name(),
+                    v.volume.last_letter.as_deref().unwrap_or("-"),
+                    if v.volume.is_removable {
+                        " removable"
+                    } else {
+                        " fixed"
+                    },
+                    if v.looks_like_card { " card" } else { "" }
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         );

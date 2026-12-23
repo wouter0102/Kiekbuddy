@@ -298,7 +298,7 @@ fn discover_from(text: &str) -> Vec<DiscoveredVolume> {
         }
 
         let root_path = PathBuf::from(&e.mount);
-        let looks_like_card = root_path.join("DCIM").is_dir();
+        let looks_like_card = removable && root_path.join("DCIM").is_dir();
         let (total, free) = statvfs_space(&e.mount);
 
         out.push(DiscoveredVolume {
