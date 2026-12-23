@@ -736,10 +736,23 @@ async fn check_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, WireE
     let updater = app
         .updater()
         .map_err(|e| updater_error("updater unavailable", e))?;
-    let update = updater
-        .check()
-        .await
-        .map_err(|e| updater_error("update check failed", e))?;
+    let update = match updater.check().await {
+        Ok(found) => {
+            if let Some(u) = &found {
+                kiekbuddy_core::logging::info(format!(
+                    "update check: version {} available (running {})",
+                    u.version, u.current_version
+                ));
+            } else {
+                kiekbuddy_core::logging::info("update check: up to date");
+            }
+            found
+        }
+        Err(e) => {
+            kiekbuddy_core::logging::warn(format!("update check failed: {e}"));
+            return Err(updater_error("update check failed", e));
+        }
+    };
     Ok(update.map(|u| UpdateInfo {
         version: u.version.clone(),
         current_version: u.current_version.clone(),
