@@ -6,6 +6,7 @@
   import { t, localeTag, setLocale, getLocale } from '../i18n.svelte';
   import { isTauri } from '../api';
   import FolderTree from './FolderTree.svelte';
+  import History from './History.svelte';
 
   let {
     backend,
@@ -771,6 +772,11 @@
           {updateChecking ? t('settings.updateChecking') : t('settings.checkUpdates')}
         </button>
       </div>
+    </section>
+
+    <!-- Plain-language history of what Kiekbuddy did (moved from the main menu) -->
+    <section class="card" aria-label={t('history.title')}>
+      <History backend={backend} />
     </section>
 
     <!-- Log file for troubleshooting -->

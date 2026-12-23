@@ -107,9 +107,9 @@
   void toast;
 </script>
 
-<div class="page-head">
-  <h1>{t('history.title')}</h1>
-  <button class="btn btn-secondary" onclick={load} disabled={loading}>
+<div class="row between wrap">
+  <h2 style="margin: 0">{t('history.title')}</h2>
+  <button class="btn btn-secondary btn-sm" onclick={load} disabled={loading}>
     {#if loading}<span class="spinner"></span>{/if}
     {t('common.refresh')}
   </button>
@@ -120,13 +120,13 @@
 {:else if loading && rows.length === 0}
   <div class="empty"><span class="spinner"></span><p style="margin-top: 12px">{t('common.loading')}</p></div>
 {:else if rows.length === 0}
-  <div class="empty">
+  <div class="empty" style="padding: 20px 16px">
     <h3>{t('history.empty')}</h3>
   </div>
 {:else}
   {#each grouped as [day, list] (day)}
-    <section class="card" style="margin-bottom: 16px">
-      <h2 style="text-transform: capitalize">{day}</h2>
+    <section class="history-day" aria-label={day}>
+      <h3 style="text-transform: capitalize">{day}</h3>
       <ul class="list-reset">
         {#each list as r (r.ev.id)}
           <li class="event-row">
@@ -141,6 +141,8 @@
 {/if}
 
 <style>
+  .history-day { margin-top: 16px; }
+  .history-day h3 { margin: 0 0 4px; font-size: 17px; color: var(--muted); }
   .event-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px dashed var(--border); font-size: 17px; }
   .event-row:last-child { border-bottom: none; }
   .event-icon { width: 38px; height: 38px; border-radius: 10px; background: var(--primary-soft); display: grid; place-items: center; font-size: 19px; flex: 0 0 38px; }

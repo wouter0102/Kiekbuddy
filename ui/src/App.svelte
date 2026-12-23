@@ -7,13 +7,12 @@
   import IngestWizard from './lib/components/IngestWizard.svelte';
   import Drives from './lib/components/Drives.svelte';
   import Help from './lib/components/Help.svelte';
-  import History from './lib/components/History.svelte';
   import SettingsPage from './lib/components/Settings.svelte';
   import { toastState, dismissToast, toast, errorMessage } from './lib/state/toasts.svelte';
   import { clearImageCache } from './lib/state/images';
   import { t, setLocale } from './lib/i18n.svelte';
 
-  type Route = 'home' | 'drives' | 'help' | 'history' | 'settings';
+  type Route = 'home' | 'drives' | 'help' | 'settings';
 
   let backend = $state<Backend | null>(null);
   let bootError = $state<string | null>(null);
@@ -177,7 +176,6 @@
         <button class="nav-btn" class:active={route === 'help'} aria-current={route === 'help' ? 'page' : undefined} onclick={() => go('help')}>{t('app.nav.help')}</button>
       </nav>
       <div class="topbar-right">
-        <button class="nav-btn" class:active={route === 'history'} aria-current={route === 'history' ? 'page' : undefined} onclick={() => go('history')} title={t('app.nav.history')}>📋 {t('app.nav.history')}</button>
         <button class="nav-btn" class:active={route === 'settings'} aria-current={route === 'settings' ? 'page' : undefined} onclick={() => go('settings')} title={t('app.nav.settingsTitle')}>
           ⚙ {t('app.nav.settings')}{#if overview && overview.open_questions > 0}<span class="badge warn" style="margin-left: 6px" title={t('app.nav.openQuestions')}>{overview.open_questions}</span>{/if}
         </button>
@@ -198,8 +196,6 @@
         <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} />
       {:else if route === 'help'}
         <Help {backend} {settings} />
-      {:else if route === 'history'}
-        <History {backend} />
       {:else if route === 'settings'}
         <SettingsPage {backend} {settings} {overview} onChanged={onChanged} />
       {/if}
