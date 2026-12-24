@@ -108,6 +108,7 @@
   let locIngest = $state<string | null>(null);
   let locBusy = $state(false);
   let locStatus = $state<string | null>(null);
+  let settingsTab = $state<'general' | 'locations' | 'drives' | 'help' | 'updates' | 'activity' | 'pin'>('general');
 
   function modesFrom(volumes: string[], roots: Record<string, string[]>): Record<string, LocMode> {
     const out: Record<string, LocMode> = {};
@@ -497,8 +498,22 @@
       <div class="callout info">{t('settings.noPinBanner')}</div>
     {/if}
 
+    <div class="row wrap settings-tabs" role="tablist" aria-label={t('settings.title')}>
+      {#each [
+        ['general', t('settings.generalTitle')],
+        ['locations', t('settings.locTitle')],
+        ['drives', t('settings.rescanTitle')],
+        ['help', t('settings.helpTab')],
+        ['updates', t('settings.updatesTitle')],
+        ['activity', t('settings.activityTab')],
+        ['pin', t('settings.pinTitle')],
+      ] as [id, label] (id)}
+        <button type="button" role="tab" aria-selected={settingsTab === id} class="chip" class:active={settingsTab === id} onclick={() => { settingsTab = id as typeof settingsTab; }}>{label}</button>
+      {/each}
+    </div>
+
     <!-- ======================= LOCATIES (simple setup) ======================= -->
-    <section class="card loc-card" aria-label={t('settings.locAria')}>
+    <section class="card loc-card" class:hidden={settingsTab !== 'locations'} aria-label={t('settings.locAria')}>
       <h2>{t('settings.locTitle')}</h2>
       <p class="small muted" style="margin-top: 0">{t('settings.locSub')}</p>
 
@@ -598,10 +613,20 @@
       {#if locStatus}<p class="callout ok" style="margin-top: 10px">{locStatus}</p>{/if}
     </section>
 
-    <!-- Questions from users -->
-    <section class="card">
+    <!-- Help: helper contact + questions from users -->
+    <section class="card" class:hidden={settingsTab !== 'help'}>
+      <h2>{t('settings.helpTab')}</h2>
+      <p class="small muted">{t('settings.helpSub')}</p>
+      <div class="grid2" style="margin-bottom: 14px">
+        <label class="field"><span>{t('settings.workerName')}</span>
+          <input class="input" bind:value={form.worker_name} placeholder={t('settings.workerNamePlaceholder')} />
+        </label>
+        <label class="field"><span>{t('settings.workerEmail')}</span>
+          <input class="input" type="email" bind:value={form.worker_email} placeholder={t('settings.workerEmailPlaceholder')} />
+        </label>
+      </div>
       <div class="row between wrap">
-        <h2 style="margin: 0">{t('settings.questionsTitle')}</h2>
+        <h3 style="margin: 0">{t('settings.questionsTitle')}</h3>
         <button class="btn btn-secondary btn-sm" onclick={loadQuestions} disabled={questionsLoading}>
           {#if questionsLoading}<span class="spinner"></span>{/if}
           {t('common.refresh')}
@@ -630,18 +655,18 @@
           {/if}
         </div>
       {/each}
+      <div class="row" style="margin-top: 14px">
+        <button class="btn btn-primary" disabled={saving} onclick={saveGeneral}>
+          {#if saving}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+          {t('settings.save')}
+        </button>
+      </div>
     </section>
 
     <!-- General -->
-    <section class="card">
+    <section class="card" class:hidden={settingsTab !== 'general'}>
       <h2>{t('settings.generalTitle')}</h2>
       <div class="grid2">
-        <label class="field"><span>{t('settings.workerName')}</span>
-          <input class="input" bind:value={form.worker_name} placeholder={t('settings.workerNamePlaceholder')} />
-        </label>
-        <label class="field"><span>{t('settings.workerEmail')}</span>
-          <input class="input" type="email" bind:value={form.worker_email} placeholder={t('settings.workerEmailPlaceholder')} />
-        </label>
         <label class="field"><span>{t('settings.language')}</span>
           <select class="select" value={form.language} onchange={(e) => {
             const lang = (e.target as HTMLSelectElement).value;
@@ -681,8 +706,8 @@
       </div>
     </section>
 
-    <!-- Rescan -->
-    <section class="card">
+    <!-- Drives / rescan -->
+    <section class="card" class:hidden={settingsTab !== 'drives'}>
       <h2>{t('settings.rescanTitle')}</h2>
       <p class="small muted">{t('settings.rescanSub')}</p>
       <div class="row wrap">
@@ -696,7 +721,7 @@
     </section>
 
     <!-- PIN -->
-    <section class="card">
+    <section class="card" class:hidden={settingsTab !== 'pin'}>
       <h2>{t('settings.pinTitle')}</h2>
       <p class="small muted">{t('settings.pinSub')}</p>
       <div class="grid2">
@@ -722,7 +747,7 @@
     </section>
 
     <!-- App updates -->
-    <section class="card" aria-label={t('settings.updatesTitle')}>
+    <section class="card" class:hidden={settingsTab !== 'updates'} aria-label={t('settings.updatesTitle')}>
       <div class="row between wrap">
         <h2 style="margin: 0">{t('settings.updatesTitle')}</h2>
         {#if appVersion}<span class="small muted">{t('settings.versionLabel', { version: appVersion })}</span>{/if}
@@ -757,12 +782,12 @@
     </section>
 
     <!-- Plain-language history of what Kiekbuddy did (moved from the main menu) -->
-    <section class="card" aria-label={t('history.title')}>
+    <section class="card" class:hidden={settingsTab !== 'activity'} aria-label={t('history.title')}>
       <History backend={backend} />
     </section>
 
     <!-- Log file for troubleshooting -->
-    <section class="card">
+    <section class="card" class:hidden={settingsTab !== 'activity'}>
       <h2>{t('settings.logTitle')}</h2>
       <p class="small muted">{t('settings.logSub')}</p>
       {#if logError}<p class="callout err">{logError}</p>{/if}
@@ -776,6 +801,8 @@
 {/if}
 
 <style>
+  .settings-tabs { margin-bottom: 4px; }
+  .hidden { display: none !important; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
   .pin-input { font-size: 22px; letter-spacing: 0.35em; text-align: center; min-height: 54px; }
   .pin-count { text-align: center; margin: 8px 0 0; }

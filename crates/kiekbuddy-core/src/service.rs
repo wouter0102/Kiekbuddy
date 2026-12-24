@@ -160,6 +160,8 @@ pub struct LibraryOverview {
 /// A photo on a card/drive shown in the Free up space flow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CleanupPhoto {
+    #[serde(default)]
+    pub photo_id: Option<i64>,
     pub rel_path: String,
     pub filename: String,
     #[serde(default)]
@@ -1984,11 +1986,33 @@ impl AppService {
 
     /// List removable media on a connected card/drive (read-only).
     pub fn cleanup_scan(&self, volume_id: &str) -> CoreResult<Vec<CleanupPhoto>> {
+        // Use the existing library index when this drive is indexed, so we do
+        // not walk and re-read a huge drive again. Only unindexed cards fall
+        // back to a read-only card scan.
+        let indexed = self.store.list_photos(&PhotoFilter {
+            volume_id: Some(volume_id.to_string()),
+            limit: Some(500_000),
+            ..Default::default()
+        })?;
+        if !indexed.is_empty() {
+            return Ok(indexed
+                .into_iter()
+                .map(|p| CleanupPhoto {
+                    photo_id: Some(p.id),
+                    rel_path: p.rel_path,
+                    filename: p.filename,
+                    taken_local: p.taken_local,
+                    size_bytes: p.size_bytes,
+                    ext: p.ext,
+                })
+                .collect());
+        }
         let scan = self.scan_card(volume_id)?;
         Ok(scan
             .photos
             .into_iter()
             .map(|p| CleanupPhoto {
+                photo_id: None,
                 rel_path: p.rel_path,
                 filename: p.filename,
                 taken_local: p.taken_local,
@@ -2039,15 +2063,9 @@ impl AppService {
         rel_paths: &[String],
     ) -> CoreResult<Vec<CleanupCheck>> {
         let root = self.cleanup_root(volume_id)?;
-        let scan = self.scan_card(volume_id)?;
-        let names: HashMap<&str, &str> = scan
-            .photos
-            .iter()
-            .map(|p| (p.rel_path.as_str(), p.filename.as_str()))
-            .collect();
         let mut out = Vec::new();
         for rel in rel_paths {
-            let name = names.get(rel.as_str()).copied().unwrap_or(rel);
+            let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
             out.push(self.cleanup_check_one(&root, rel, name));
         }
         Ok(out)
@@ -2061,15 +2079,9 @@ impl AppService {
         rel_paths: &[String],
     ) -> CoreResult<CleanupReport> {
         let root = self.cleanup_root(volume_id)?;
-        let scan = self.scan_card(volume_id)?;
-        let names: HashMap<&str, &str> = scan
-            .photos
-            .iter()
-            .map(|p| (p.rel_path.as_str(), p.filename.as_str()))
-            .collect();
         let mut report = CleanupReport::default();
         for rel in rel_paths {
-            let name = names.get(rel.as_str()).copied().unwrap_or(rel);
+            let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
             let check = self.cleanup_check_one(&root, rel, name);
             if !check.ok {
                 report.kept.push(check);
@@ -2100,29 +2112,68 @@ impl AppService {
     /// Find files on a card/drive that are byte-identical to each other.
     pub fn duplicates_scan(&self, volume_id: &str) -> CoreResult<Vec<DuplicateGroup>> {
         let root = self.cleanup_root(volume_id)?;
-        let scan = self.scan_card(volume_id)?;
-        let mut by_size: HashMap<u64, Vec<CardPhoto>> = HashMap::new();
-        for p in scan.photos {
-            by_size.entry(p.size_bytes).or_default().push(p);
+        let indexed = self.store.list_photos(&PhotoFilter {
+            volume_id: Some(volume_id.to_string()),
+            limit: Some(500_000),
+            ..Default::default()
+        })?;
+        let candidates: Vec<(String, String, Option<String>, u64, Option<String>)> =
+            if !indexed.is_empty() {
+                indexed
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            p.rel_path,
+                            p.filename,
+                            p.taken_local,
+                            p.size_bytes,
+                            p.partial_hash,
+                        )
+                    })
+                    .collect()
+            } else {
+                self.scan_card(volume_id)?
+                    .photos
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            p.rel_path,
+                            p.filename,
+                            p.taken_local,
+                            p.size_bytes,
+                            p.partial_hash,
+                        )
+                    })
+                    .collect()
+            };
+        // Group by size + partial hash first (already in the index), then
+        // confirm candidates with a full content hash.
+        let mut by_key: HashMap<(u64, Option<String>), Vec<(String, String, Option<String>, u64)>> =
+            HashMap::new();
+        for (rel, name, taken, size, partial) in candidates {
+            by_key
+                .entry((size, partial))
+                .or_default()
+                .push((rel, name, taken, size));
         }
         let mut groups: Vec<DuplicateGroup> = Vec::new();
-        for (_, photos) in by_size {
+        for (_, photos) in by_key {
             if photos.len() < 2 {
                 continue;
             }
             let mut by_hash: HashMap<String, Vec<DuplicateCopy>> = HashMap::new();
-            for p in photos {
-                let Some(abs) = pathing::safe_join_rel(&root, &p.rel_path) else {
+            for (rel, name, taken, size) in photos {
+                let Some(abs) = pathing::safe_join_rel(&root, &rel) else {
                     continue;
                 };
                 let Ok(hash) = hashing::full_hash_file(&abs) else {
                     continue;
                 };
                 by_hash.entry(hash).or_default().push(DuplicateCopy {
-                    rel_path: p.rel_path.clone(),
-                    filename: p.filename.clone(),
-                    taken_local: p.taken_local.clone(),
-                    size_bytes: p.size_bytes,
+                    rel_path: rel,
+                    filename: name,
+                    taken_local: taken,
+                    size_bytes: size,
                 });
             }
             for (hash, copies) in by_hash {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DuplicateGroup, PhotoFilter } from '../types';
   import CardThumb from './CardThumb.svelte';
+  import PhotoThumb from './PhotoThumb.svelte';
   import AppIcon from './AppIcon.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { errorMessage } from '../state/toasts.svelte';
@@ -187,9 +188,7 @@
 <div class="screen cleanup-screen">
   <header class="topbar">
     <button type="button" class="brand" onclick={onBack} aria-label="Kiekbuddy"><span class="brand-mark" aria-hidden="true">▣</span><span>Kiekbuddy</span></button>
-    <div class="topbar-right">
-      <button type="button" class="btn btn-secondary btn-sm" onclick={onBack}>← {t('cleanup.back')}</button>
-    </div>
+    <div class="topbar-right"></div>
   </header>
 
   <main class="main" style="max-width: 1140px">
@@ -278,7 +277,7 @@
             {#each visible as p (p.rel_path)}
               {@const on = selected.has(p.rel_path)}
               <button type="button" class="cleanup-tile" class:selected={on} aria-pressed={on} aria-label="{p.filename} — {on ? t('cleanup.tileRemove') : t('cleanup.tileStay')}" onclick={() => toggle(p.rel_path)}>
-                <span class="cleanup-tile-img"><CardThumb backend={backend} volumeId={volumeId ?? ''} relPath={p.rel_path} alt="" /></span>
+                <span class="cleanup-tile-img">{#if p.photo_id != null}<PhotoThumb backend={backend} photoId={p.photo_id} tier="thumb" alt={p.filename} ext={p.ext} />{:else}<CardThumb backend={backend} volumeId={volumeId ?? ''} relPath={p.rel_path} alt="" video={['mp4','mov','m4v','webm','avi','mkv'].includes(p.ext.toLowerCase())} />{/if}</span>
                 <span class="cleanup-tile-check" aria-hidden="true">✓</span>
                 {#if on}<span class="cleanup-tile-tag">{t('cleanup.tileRemoveTag')}</span>{/if}
                 <span class="cleanup-tile-name">{p.filename}</span>
@@ -416,6 +415,8 @@
   .cleanup-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .cleanup-card { position: relative; display: flex; gap: 14px; align-items: flex-start; text-align: left; background: var(--surface); border: 1.5px solid var(--border); border-radius: 18px; padding: 16px; min-height: 112px; cursor: pointer; box-shadow: var(--shadow-soft); }
   .cleanup-card:hover { border-color: var(--primary); }
+  .cleanup-card .grow { display: flex; flex-direction: column; gap: 2px; }
+  .cleanup-card .grow strong, .cleanup-card .grow > span { display: block; }
   .cleanup-card.selected { border: 2.5px solid var(--primary); }
   .cleanup-card:disabled { opacity: .55; cursor: default; }
   .cleanup-icon { width: 58px; height: 58px; border-radius: 15px; background: var(--surface-2); display: grid; place-items: center; font-size: 26px; flex: 0 0 auto; }

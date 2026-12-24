@@ -284,6 +284,7 @@ export interface JobProgress {
 }
 
 export interface CleanupPhoto {
+  photo_id?: number | null;
   rel_path: string;
   filename: string;
   taken_local?: string | null;

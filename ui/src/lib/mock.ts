@@ -612,7 +612,7 @@ export function createMockBackend(): Backend {
     },
     async cleanup_scan(volume_id) {
       const list = volume_id === 'fake:C' ? [] : (cardPhotos.get(volume_id) ?? []);
-      return list.map((p) => ({ rel_path: p.rel_path, filename: p.filename, taken_local: p.taken_local, size_bytes: p.size_bytes, ext: p.ext }));
+      return list.map((p) => ({ photo_id: null, rel_path: p.rel_path, filename: p.filename, taken_local: p.taken_local, size_bytes: p.size_bytes, ext: p.ext }));
     },
     async cleanup_verify(volume_id, rel_paths) {
       return rel_paths.map((rel) => ({ rel_path: rel, filename: rel.split('/').pop() ?? rel, ok: true, reason: 'verified_saved_copy' }));
