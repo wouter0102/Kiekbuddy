@@ -351,6 +351,20 @@ pub struct Settings {
     /// Extra text on the "Nieuwe foto's" inbox / album-less destination.
     #[serde(default = "default_inbox_name")]
     pub inbox_name: String,
+    /// Automatic folder structure for new photos saved to a drive:
+    /// "year-monthname-day" (default), "year-monthname", "custom" or legacy "year-month".
+    #[serde(default = "default_folder_structure")]
+    pub folder_structure: String,
+    /// Custom folder template using `/` and tags YYYY, YY, MMMM, MM, DD.
+    #[serde(default = "default_folder_template")]
+    pub folder_template: String,
+}
+
+fn default_folder_structure() -> String {
+    "year-monthname-day".to_string()
+}
+fn default_folder_template() -> String {
+    "Foto's/YYYY/MMMM/DD MMMM YYYY".to_string()
 }
 
 fn default_language() -> String {
@@ -382,6 +396,8 @@ impl Default for Settings {
             ingest_volume_id: None,
             index_roots: Vec::new(),
             inbox_name: default_inbox_name(),
+            folder_structure: default_folder_structure(),
+            folder_template: default_folder_template(),
         }
     }
 }

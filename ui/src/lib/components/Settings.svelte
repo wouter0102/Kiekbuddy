@@ -31,6 +31,7 @@
       worker_name: '', language: 'en', worker_email: '', slideshow_seconds: 5, slideshow_loop: true, viewer_filmstrip: false,
       autostart: true, index_roots: [], inbox_name: getLocale() === 'nl' ? "Nieuwe foto's" : 'New photos',
       index_volumes: [], index_roots_by_volume: {}, destination_volume_id: null, ingest_volume_id: null,
+      folder_structure: 'year-monthname-day', folder_template: "Foto's/YYYY/MMMM/DD MMMM YYYY",
     };
   }
 
@@ -108,7 +109,7 @@
   let locIngest = $state<string | null>(null);
   let locBusy = $state(false);
   let locStatus = $state<string | null>(null);
-  let settingsTab = $state<'general' | 'locations' | 'drives' | 'help' | 'updates' | 'activity' | 'pin'>('general');
+  let settingsTab = $state<'general' | 'saving' | 'locations' | 'drives' | 'help' | 'updates' | 'activity' | 'pin'>('general');
 
   function modesFrom(volumes: string[], roots: Record<string, string[]>): Record<string, LocMode> {
     const out: Record<string, LocMode> = {};
@@ -501,6 +502,7 @@
     <div class="row wrap settings-tabs" role="tablist" aria-label={t('settings.title')}>
       {#each [
         ['general', t('settings.generalTitle')],
+        ['saving', t('settings.savingTab')],
         ['locations', t('settings.locTitle')],
         ['drives', t('settings.rescanTitle')],
         ['help', t('settings.helpTab')],
@@ -511,6 +513,40 @@
         <button type="button" role="tab" aria-selected={settingsTab === id} class="chip" class:active={settingsTab === id} onclick={() => { settingsTab = id as typeof settingsTab; }}>{label}</button>
       {/each}
     </div>
+
+    <!-- Saving photos: automatic folders for new photos saved to a drive -->
+    <section class="card" class:hidden={settingsTab !== 'saving'}>
+      <h2>{t('settings.savingTab')}</h2>
+      <p class="small muted">{t('settings.savingSub')}</p>
+      <div class="stack" style="gap: 10px">
+        {#each [
+          ['year-monthname-day', t('settings.structDate'), t('settings.structDateExample')],
+          ['year-monthname', t('settings.structMonthName'), t('settings.structMonthNameExample')],
+          ['custom', t('settings.structCustom'), t('settings.structCustomExample')],
+        ] as [id, label, example] (id)}
+          <label class="card card-flat" style="display:flex;gap:12px;align-items:flex-start;padding:12px 14px;cursor:pointer;border-color:{(form.folder_structure ?? 'year-monthname-day') === id ? 'var(--primary)' : 'var(--border)'}">
+            <input type="radio" name="folder-structure" value={id} checked={(form.folder_structure ?? 'year-monthname-day') === id} onchange={() => (form.folder_structure = id)} />
+            <span><strong>{label}</strong>{#if id === 'year-monthname-day'}<span class="badge success" style="margin-left:8px">{t('settings.recommended')}</span>{/if}<br><span class="small muted">{example}</span></span>
+          </label>
+        {/each}
+      </div>
+      {#if (form.folder_structure ?? 'year-monthname-day') === 'custom'}
+        <div class="card card-flat" style="padding:14px 16px;margin-top:12px">
+          <label class="field"><span>{t('settings.folderTemplate')}</span>
+            <input class="input" bind:value={form.folder_template} spellcheck="false" placeholder="Foto's/YYYY/MMMM/DD MMMM YYYY" />
+          </label>
+          <p class="small muted" style="margin:8px 0 0">{t('settings.folderTags')}</p>
+        </div>
+      {/if}
+      <div class="callout info" style="margin-top:14px">{t('settings.savingPreview')} <strong>{(form.folder_structure ?? 'year-monthname-day') === 'custom' ? (form.folder_template || '') : (form.folder_structure ?? 'year-monthname-day') === 'year-monthname' ? "Foto's / 2026 / December" : "Foto's / 2026 / December / 24 December 2026"}</strong></div>
+      <p class="small muted">{t('settings.savingNote')}</p>
+      <div class="row" style="margin-top:14px">
+        <button class="btn btn-primary" disabled={saving} onclick={saveGeneral}>
+          {#if saving}<span class="spinner" style="border-color: rgba(255,255,255,0.4); border-top-color: #fff"></span>{/if}
+          {t('settings.save')}
+        </button>
+      </div>
+    </section>
 
     <!-- ======================= LOCATIES (simple setup) ======================= -->
     <section class="card loc-card" class:hidden={settingsTab !== 'locations'} aria-label={t('settings.locAria')}>

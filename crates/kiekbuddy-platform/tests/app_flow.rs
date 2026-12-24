@@ -119,6 +119,12 @@ fn build_env() -> Env {
     }
 }
 
+fn use_legacy_folder_layout(svc: &kiekbuddy_core::service::AppService) {
+    let mut s = svc.settings().unwrap();
+    s.folder_structure = "year-month".to_string();
+    svc.save_settings(&s).unwrap();
+}
+
 fn approve_plan(env: &mut Env) {
     let svc = &env.svc;
     svc.ensure_default_drives().unwrap();
@@ -349,6 +355,7 @@ fn detached_job_writes_on_its_own_connection_and_progress_is_lightweight() {
     let platform = FakePlatform::new(specs);
     let mut svc = AppService::new(store, platform.handles(), dir.path().join("cache"));
     svc.refresh_volumes().unwrap();
+    use_legacy_folder_layout(&svc);
     let job = svc
         .start_ingest_to("fake:card", None, None, Some("fake:dest"), &[])
         .unwrap();
@@ -394,6 +401,7 @@ fn wizard_can_choose_destination_per_import_without_settings_default() {
 #[test]
 fn full_ingest_flow_with_duplicates_conflicts_and_undo() {
     let mut env = build_env();
+    use_legacy_folder_layout(&env.svc);
     approve_plan(&mut env);
 
     // Index existing drive A (one existing photo, copy of the card's IMG_2024_DUP).
@@ -621,6 +629,7 @@ fn full_ingest_flow_with_duplicates_conflicts_and_undo() {
 #[test]
 fn keeping_a_duplicate_copies_it_with_a_collision_name() {
     let mut env = build_env();
+    use_legacy_folder_layout(&env.svc);
     approve_plan(&mut env);
     let dup_rel = "DCIM/100CANON/IMG_2024_DUP.JPG".to_string();
     let plan = env
@@ -903,6 +912,7 @@ fn questions_are_captured_for_the_worker() {
 #[test]
 fn simple_location_setup_destination_folders_and_card_reader() {
     let mut env = build_env();
+    use_legacy_folder_layout(&env.svc);
     env.svc.refresh_volumes().unwrap();
     // No drive plan at all: only "destination = Schijf B" and chosen folders.
     let mut settings = env.svc.settings().unwrap();

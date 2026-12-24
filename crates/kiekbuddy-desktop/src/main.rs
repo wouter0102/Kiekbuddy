@@ -414,6 +414,19 @@ async fn duplicates_scan(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn duplicates_rename(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_path: String,
+    new_name: String,
+) -> Result<String, WireError> {
+    run_blocking(&state, move |s| {
+        s.duplicates_rename(&volume_id, &rel_path, &new_name)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn duplicates_remove(
     state: State<'_, Shared>,
     volume_id: String,
@@ -1057,6 +1070,7 @@ fn main() {
             cleanup_remove,
             duplicates_scan,
             duplicates_remove,
+            duplicates_rename,
             plan_ingest,
             start_ingest,
             run_job,

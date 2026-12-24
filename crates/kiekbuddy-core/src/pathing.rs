@@ -126,6 +126,109 @@ pub fn dest_rel_dir(year: Option<i32>, month: Option<u32>) -> String {
     }
 }
 
+/// Month name for folder structures/templates (English or Dutch).
+pub fn month_name(month: u32, language: &str) -> String {
+    const EN: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const NL: [&str; 12] = [
+        "januari",
+        "februari",
+        "maart",
+        "april",
+        "mei",
+        "juni",
+        "juli",
+        "augustus",
+        "september",
+        "oktober",
+        "november",
+        "december",
+    ];
+    if !(1..=12).contains(&month) {
+        return month.to_string();
+    }
+    let names = if language == "nl" { &NL } else { &EN };
+    names[(month - 1) as usize].to_string()
+}
+
+/// Render a custom folder template (tokens YYYY, YY, MMMM, MM, DD; `/` separators).
+pub fn render_folder_template(
+    template: &str,
+    year: i32,
+    month: u32,
+    day: u32,
+    language: &str,
+) -> String {
+    let month_name = month_name(month, language);
+    let replaced = template
+        .replace('\\', "/")
+        .replace("YYYY", &format!("{year:04}"))
+        .replace("YY", &format!("{:02}", year % 100))
+        .replace("MMMM", &month_name)
+        .replace("MM", &format!("{month:02}"))
+        .replace("DD", &format!("{day:02}"));
+    let parts: Vec<String> = replaced
+        .split('/')
+        .filter(|p| !p.trim().is_empty() && *p != "." && *p != "..")
+        .map(|p| sanitize_component(p.trim()))
+        .collect();
+    parts.join("/")
+}
+
+/// Destination directory using the configured folder structure (with safe fallback).
+pub fn dest_rel_dir_structured(
+    year: Option<i32>,
+    month: Option<u32>,
+    day: Option<u32>,
+    structure: &str,
+    template: &str,
+    language: &str,
+) -> String {
+    match (year, month) {
+        (Some(y), Some(m)) if (1..=12).contains(&m) && (1970..=2100).contains(&y) => {
+            let d = day.filter(|d| (1..=31).contains(d)).unwrap_or(1);
+            match structure {
+                "year-month" => format!("{PHOTO_DIR}/{y:04}/{y:04}-{m:02}"),
+                "year-monthname" => format!("{PHOTO_DIR}/{y:04}/{}", month_name(m, language)),
+                "custom" => {
+                    let rendered = render_folder_template(template, y, m, d, language);
+                    if rendered.is_empty() {
+                        format!("{PHOTO_DIR}/{y:04}/{y:04}-{m:02}")
+                    } else {
+                        sanitize_rel_components(&rendered)
+                    }
+                }
+                _ => format!(
+                    "{PHOTO_DIR}/{y:04}/{}/{d:02} {} {y:04}",
+                    month_name(m, language),
+                    month_name(m, language)
+                ),
+            }
+        }
+        _ => format!("{PHOTO_DIR}/{UNKNOWN_DIR}"),
+    }
+}
+
+fn sanitize_rel_components(rel: &str) -> String {
+    rel.split('/')
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| sanitize_component(p.trim()))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Destination relative path for a photo with the given capture date and original filename.
 pub fn dest_rel_path(year: Option<i32>, month: Option<u32>, filename: &str) -> String {
     format!(

@@ -267,6 +267,8 @@ export function createMockBackend(): Backend {
     slideshow_loop: true, viewer_filmstrip: false, autostart: true, index_roots: [], inbox_name: "New photos",
     index_volumes: ['fake:A', 'fake:B'], index_roots_by_volume: {}, destination_volume_id: 'fake:B',
     ingest_volume_id: null,
+    folder_structure: 'year-monthname-day',
+    folder_template: "Foto's/YYYY/MMMM/DD MMMM YYYY",
   };
   // `?update=0.1.1` in the browser URL makes the mock offer an update (to preview the Updates card).
   const mockUpdateVersion =
@@ -628,6 +630,10 @@ export function createMockBackend(): Backend {
       if (list.length < 2) return [];
       const copies = list.map((p) => ({ rel_path: p.rel_path, filename: p.filename, taken_local: p.taken_local, size_bytes: p.size_bytes }));
       return [{ hash: 'mock-duplicate-hash', copies }];
+    },
+    async duplicates_rename(volume_id, rel_path, new_name) {
+      const dir = rel_path.split('/').slice(0, -1).join('/');
+      return dir ? `${dir}/${new_name}` : new_name;
     },
     async duplicates_remove(volume_id, keep_rel, remove_rels) {
       const list = cardPhotos.get(volume_id) ?? [];

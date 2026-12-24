@@ -1613,7 +1613,21 @@ impl AppService {
             // Destination through the approved plan.
             match self.resolve_target(destination_volume_id, p.taken_year) {
                 Ok((label, vol)) => {
-                    let dest_rel = pathing::dest_rel_path(p.taken_year, p.taken_month, &p.filename);
+                    let settings = self.store.get_settings().unwrap_or_default();
+                    let day = p
+                        .taken_local
+                        .as_deref()
+                        .and_then(|d| d.get(8..10))
+                        .and_then(|d| d.parse::<u32>().ok());
+                    let dir = pathing::dest_rel_dir_structured(
+                        p.taken_year,
+                        p.taken_month,
+                        day,
+                        &settings.folder_structure,
+                        &settings.folder_template,
+                        &settings.language,
+                    );
+                    let dest_rel = format!("{}/{}", dir, pathing::sanitize_filename(&p.filename));
                     if !target_names.contains(&label) {
                         target_names.push(label);
                     }
@@ -2184,6 +2198,40 @@ impl AppService {
         }
         groups.sort_by(|a, b| a.copies[0].filename.cmp(&b.copies[0].filename));
         Ok(groups)
+    }
+
+    /// Keep both copies by renaming one of them (safe collision-free name in the same folder).
+    pub fn duplicates_rename(
+        &self,
+        volume_id: &str,
+        rel_path: &str,
+        new_name: &str,
+    ) -> CoreResult<String> {
+        let root = self.cleanup_root(volume_id)?;
+        let abs = pathing::safe_join_rel(&root, rel_path)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| CoreError::NotFound(format!("copy {rel_path}")))?;
+        let clean = pathing::sanitize_filename(new_name.trim());
+        if clean.trim().is_empty() {
+            return Err(CoreError::InvalidInput("new name is empty".to_string()));
+        }
+        let parent = abs
+            .parent()
+            .ok_or_else(|| CoreError::InvalidInput("no folder".into()))?;
+        let unique = pathing::unique_name_in_dir(parent, &clean);
+        let target = parent.join(&unique);
+        std::fs::rename(&abs, &target).map_err(|e| CoreError::Other(e.to_string()))?;
+        self.invalidate_card_cache();
+        let dir = rel_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let new_rel = if dir.is_empty() {
+            unique.clone()
+        } else {
+            format!("{dir}/{unique}")
+        };
+        crate::logging::info(format!(
+            "duplicate kept both: renamed {rel_path} to {new_rel}"
+        ));
+        Ok(new_rel)
     }
 
     /// Remove selected duplicate copies, requiring that the kept copy exists and

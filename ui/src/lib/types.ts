@@ -153,6 +153,8 @@ export interface Settings {
   destination_volume_id: string | null;
   /** Simple setup: the volume normally used to hand over new photos (by stable id, not letter). */
   ingest_volume_id: string | null;
+  folder_structure?: string;
+  folder_template?: string;
 }
 
 export interface UpdateInfo {
@@ -415,6 +417,7 @@ export interface Backend {
   cleanup_remove(volume_id: string, rel_paths: string[]): Promise<CleanupReport>;
   duplicates_scan(volume_id: string): Promise<DuplicateGroup[]>;
   duplicates_remove(volume_id: string, keep_rel: string, remove_rels: string[]): Promise<CleanupReport>;
+  duplicates_rename(volume_id: string, rel_path: string, new_name: string): Promise<string>;
   plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null): Promise<IngestPlan>;
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;

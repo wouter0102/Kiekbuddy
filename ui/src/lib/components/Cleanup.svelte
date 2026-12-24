@@ -38,6 +38,7 @@
   let dupIncluded = $state<Set<string>>(new Set());
   let folderGroup = $state<string | null>(null);
   let folderCopy = $state<string | null>(null);
+  let dupInfo = $state<string | null>(null);
   let workLabel = $state('');
 
   const online = $derived(volumes.filter((v) => v.online));
@@ -80,6 +81,7 @@
     selected = new Set();
     checks = [];
     report = null;
+    dupInfo = null;
     step = action === 'duplicates' ? 'duplicates' : 'select';
     if (action === 'duplicates') {
       await loadDuplicates();
@@ -170,6 +172,22 @@
       return;
     }
     step = 'done';
+  }
+  async function renameExtra(g: DuplicateGroup) {
+    if (!volumeId) return;
+    const keepRel = dupKeep[g.hash] ?? '';
+    const extra = g.copies.find((c) => c.rel_path !== keepRel) ?? g.copies[1] ?? g.copies[0];
+    if (!extra) return;
+    const base = extra.filename.replace(/\.[^.]+$/, '');
+    const ext = extra.filename.match(/\.[^.]+$/)?.[0] ?? '';
+    try {
+      const newRel = await backend.duplicates_rename(volumeId, extra.rel_path, `${base} (copy)${ext}`);
+      dupInfo = t('cleanup.dupRenamed', { name: newRel.split('/').pop() ?? newRel });
+      await loadDuplicates();
+      if (dupGroups.length === 0) { /* reloaded; groups gone */ }
+    } catch (e) {
+      error = errorMessage(e);
+    }
   }
   function openFolder(groupHash: string, rel: string) {
     folderGroup = groupHash;
@@ -348,6 +366,7 @@
       {#if loading}<div class="empty"><span class="spinner"></span></div>
       {:else if dupGroups.length > 0}
         <p class="muted">{t('cleanup.dupIntro')}</p>
+        {#if dupInfo}<div class="callout info" style="margin-bottom: 12px">{dupInfo}</div>{/if}
         <div class="stack" style="margin-top: 18px">
           {#each dupGroups as g (g.hash)}
             {@const keepRel = dupKeep[g.hash] ?? ''}
@@ -355,7 +374,10 @@
             <div class="card" style="padding: 18px">
               <div class="row between wrap">
                 <strong>{t('cleanup.dupSamePhoto')} · {g.copies[0]?.taken_local?.slice(0, 10) ?? t('common.unknownDate')}</strong>
-                <label class="row small"><input type="checkbox" checked={inc} onchange={(e) => { const next = new Set(dupIncluded); if (e.currentTarget.checked) next.add(g.hash); else next.delete(g.hash); dupIncluded = next; }} /> {t('cleanup.dupRemoveExtra')}</label>
+                <div class="row wrap">
+                  <label class="row small"><input type="checkbox" checked={inc} onchange={(e) => { const next = new Set(dupIncluded); if (e.currentTarget.checked) next.add(g.hash); else next.delete(g.hash); dupIncluded = next; }} /> {t('cleanup.dupRemoveExtra')}</label>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={() => renameExtra(g)}>{t('cleanup.dupKeepBoth')}</button>
+                </div>
               </div>
               <div class="cleanup-grid2" style="margin-top: 12px">
                 {#each g.copies as c (c.rel_path)}
