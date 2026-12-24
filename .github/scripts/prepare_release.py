@@ -134,6 +134,12 @@ def main() -> None:
     notes = [
         f"Kiekbuddy {tag} — Windows and Linux.",
         "",
+    ]
+    highlights_path = f"docs/release-notes/{version}.md"
+    if os.path.isfile(highlights_path):
+        with open(highlights_path, encoding="utf-8") as f:
+            notes.extend([f.read().rstrip(), ""])
+    notes.extend([
         "**Windows:** download `Kiekbuddy_" + version + "_x64-setup.exe` and run it.",
         "Kiekbuddy keeps itself up to date from then on "
         "(Settings -> General -> Updates -> Check for updates).",
@@ -156,7 +162,7 @@ def main() -> None:
         "**Code signing policy & privacy:**",
         f"- https://github.com/{repo}#code-signing-policy",
         f"- https://github.com/{repo}/blob/main/PRIVACY.md",
-    ]
+    ])
     with open("release-notes.md", "w", encoding="utf-8") as f:
         f.write("\n".join(notes) + "\n")
 

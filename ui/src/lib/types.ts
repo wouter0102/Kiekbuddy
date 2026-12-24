@@ -283,6 +283,38 @@ export interface JobProgress {
   failed: number;
 }
 
+export interface CleanupPhoto {
+  rel_path: string;
+  filename: string;
+  taken_local?: string | null;
+  size_bytes: number;
+  ext: string;
+}
+
+export interface CleanupCheck {
+  rel_path: string;
+  filename: string;
+  ok: boolean;
+  reason: string;
+}
+
+export interface CleanupReport {
+  removed: string[];
+  kept: CleanupCheck[];
+}
+
+export interface DuplicateCopy {
+  rel_path: string;
+  filename: string;
+  taken_local?: string | null;
+  size_bytes: number;
+}
+
+export interface DuplicateGroup {
+  hash: string;
+  copies: DuplicateCopy[];
+}
+
 export interface JobView {
   job: Job;
   items: JobItem[];
@@ -377,6 +409,11 @@ export interface Backend {
   photo_folders(volume_id: string): Promise<FolderInfo[]>;
   browse_folders(volume_id: string, rel_path?: string | null): Promise<FolderNode[]>;
   card_scan(volume_id: string): Promise<CardScan>;
+  cleanup_scan(volume_id: string): Promise<CleanupPhoto[]>;
+  cleanup_verify(volume_id: string, rel_paths: string[]): Promise<CleanupCheck[]>;
+  cleanup_remove(volume_id: string, rel_paths: string[]): Promise<CleanupReport>;
+  duplicates_scan(volume_id: string): Promise<DuplicateGroup[]>;
+  duplicates_remove(volume_id: string, keep_rel: string, remove_rels: string[]): Promise<CleanupReport>;
   plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null): Promise<IngestPlan>;
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;

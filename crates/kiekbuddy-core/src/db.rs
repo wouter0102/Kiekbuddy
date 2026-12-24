@@ -902,6 +902,18 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// All indexed (non-missing) photos somewhere with this full content hash.
+    /// Returns (volume_id, rel_path) so the service can check that the file still exists.
+    pub fn photos_by_content_hash(&self, hash: &str) -> CoreResult<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT volume_id, rel_path FROM photos WHERE missing = 0 AND content_hash = ?1",
+        )?;
+        let rows = stmt.query_map([hash], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Photo counts per volume id (non-missing).
     pub fn photo_counts_by_volume(&self) -> CoreResult<Vec<(String, i64, u64)>> {
         let mut stmt = self.conn.prepare(

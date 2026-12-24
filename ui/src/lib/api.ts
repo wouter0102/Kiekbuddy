@@ -44,6 +44,11 @@ export async function getBackend(): Promise<Backend> {
       browse_folders: (volume_id: string, rel_path: string | null = null) =>
         call('browse_folders', { volume_id, rel_path }),
       card_scan: (volume_id: string) => call('card_scan', { volume_id }),
+      cleanup_scan: (volume_id: string) => call('cleanup_scan', { volume_id }),
+      cleanup_verify: (volume_id: string, rel_paths: string[]) => call('cleanup_verify', { volume_id, rel_paths }),
+      cleanup_remove: (volume_id: string, rel_paths: string[]) => call('cleanup_remove', { volume_id, rel_paths }),
+      duplicates_scan: (volume_id: string) => call('duplicates_scan', { volume_id }),
+      duplicates_remove: (volume_id: string, keep_rel: string, remove_rels: string[]) => call('duplicates_remove', { volume_id, keep_rel, remove_rels }),
       plan_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id: string | null = null) =>
         call('plan_ingest', { volume_id, selected, album_id, destination_volume_id }),
       start_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id: string | null = null) =>

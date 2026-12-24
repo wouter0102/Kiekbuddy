@@ -13,8 +13,8 @@ use kiekbuddy_core::indexer::ScanStats;
 use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
 use kiekbuddy_core::service::{
-    CardScan, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobProgress, JobView,
-    LibraryOverview, THUMB_SIZE,
+    CardScan, CleanupCheck, CleanupPhoto, CleanupReport, DuplicateGroup, FolderDrive,
+    FolderListing, ImagePlan, IngestPlan, JobProgress, JobView, LibraryOverview, THUMB_SIZE,
 };
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
@@ -378,6 +378,53 @@ async fn card_photo(
 // ---------------------------------------------------------------------------
 // Ingest
 // ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn cleanup_scan(
+    state: State<'_, Shared>,
+    volume_id: String,
+) -> Result<Vec<CleanupPhoto>, WireError> {
+    run_blocking(&state, move |s| s.cleanup_scan(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn cleanup_verify(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_paths: Vec<String>,
+) -> Result<Vec<CleanupCheck>, WireError> {
+    run_blocking(&state, move |s| s.cleanup_verify(&volume_id, &rel_paths)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn cleanup_remove(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_paths: Vec<String>,
+) -> Result<CleanupReport, WireError> {
+    run_blocking(&state, move |s| s.cleanup_remove(&volume_id, &rel_paths)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn duplicates_scan(
+    state: State<'_, Shared>,
+    volume_id: String,
+) -> Result<Vec<DuplicateGroup>, WireError> {
+    run_blocking(&state, move |s| s.duplicates_scan(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn duplicates_remove(
+    state: State<'_, Shared>,
+    volume_id: String,
+    keep_rel: String,
+    remove_rels: Vec<String>,
+) -> Result<CleanupReport, WireError> {
+    run_blocking(&state, move |s| {
+        s.duplicates_remove(&volume_id, &keep_rel, &remove_rels)
+    })
+    .await
+}
 
 #[tauri::command(rename_all = "snake_case")]
 async fn card_scan(state: State<'_, Shared>, volume_id: String) -> Result<CardScan, WireError> {
@@ -1005,6 +1052,11 @@ fn main() {
             card_photo,
             card_thumb,
             card_scan,
+            cleanup_scan,
+            cleanup_verify,
+            cleanup_remove,
+            duplicates_scan,
+            duplicates_remove,
             plan_ingest,
             start_ingest,
             run_job,

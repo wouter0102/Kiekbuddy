@@ -3,6 +3,8 @@
   import { getBackend, isTauri } from './lib/api';
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter, Settings, UpdateInfo } from './lib/types';
   import Library from './lib/components/Library.svelte';
+  import Start from './lib/components/Start.svelte';
+  import Cleanup from './lib/components/Cleanup.svelte';
   import Viewer from './lib/components/Viewer.svelte';
   import IngestWizard from './lib/components/IngestWizard.svelte';
   import Drives from './lib/components/Drives.svelte';
@@ -13,12 +15,13 @@
   import { t, setLocale } from './lib/i18n.svelte';
   import { indexing, updateScanProgress, dismissIndexing, activeScanText, scanSummaryText } from './lib/state/indexing.svelte';
 
-  type Route = 'home' | 'drives' | 'help' | 'settings';
+  type Route = 'start' | 'home' | 'drives' | 'help' | 'settings' | 'cleanup';
 
   let backend = $state<Backend | null>(null);
   let bootError = $state<string | null>(null);
   let ready = $state(false);
-  let route = $state<Route>('home');
+  let route = $state<Route>('start');
+  let cleanupVolumeId = $state<string | null>(null);
 
   let overview = $state<LibraryOverview | null>(null);
   let settings = $state<Settings | null>(null);
@@ -169,6 +172,11 @@
     window.scrollTo({ top: 0 });
   }
 
+  function openCleanup(volumeId: string | null = null) {
+    cleanupVolumeId = volumeId;
+    go('cleanup');
+  }
+
   /** Open the ingest wizard. `null` = let the worker choose the source drive right now. */
   function openWizard(volumeId: string | null) {
     wizardVolumeId = volumeId;
@@ -222,9 +230,20 @@
     <p style="margin-top: 14px">{t('app.loading')}</p>
   </div>
 {:else}
+  {#if route === 'start'}
+    <Start
+      cardConnected={overview?.volumes.some((v) => v.looks_like_card && v.online) ?? false}
+      hasVolumes={(overview?.volumes.length ?? 0) > 0}
+      onLook={() => go('home')}
+      onSave={() => openWizard(null)}
+      onFreeSpace={() => openCleanup(null)}
+      onHelp={() => go('help')}
+      onSettings={() => go('settings')}
+    />
+  {:else}
   <div class="app" inert={viewer || wizardOpen ? true : undefined} aria-hidden={viewer || wizardOpen ? 'true' : undefined}>
     <header class="topbar">
-      <button class="brand" onclick={() => go('home')} aria-label={t('app.brandAria')}>
+      <button class="brand" onclick={() => go('start')} aria-label={t('app.brandAria')}>
         <span class="brand-mark" aria-hidden="true">▣</span>
         <span>Kiekbuddy</span>
       </button>
@@ -278,7 +297,9 @@
           onOpenWizard={openWizard}
         />
       {:else if route === 'drives'}
-        <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} />
+        <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} onOpenCleanup={openCleanup} />
+      {:else if route === 'cleanup' && backend}
+        <Cleanup {backend} volumes={overview?.volumes ?? []} initialVolumeId={cleanupVolumeId} onBack={() => go('start')} />
       {:else if route === 'help'}
         <Help {backend} {settings} />
       {:else if route === 'settings'}
@@ -290,6 +311,7 @@
       <button class="help-chip" onclick={() => go('help')}>{t('app.dontKnow')}</button>
     </div>
   </div>
+  {/if}
 
   {#if wizardOpen}
     <IngestWizard

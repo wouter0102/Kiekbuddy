@@ -610,6 +610,31 @@ export function createMockBackend(): Backend {
       const stats: ScanStats = { photos_seen: list.length, photos_inserted_or_updated: list.length, missing_marked: 0, unknown_date: list.filter((p) => p.photo.taken_year == null).length, with_gps: list.filter((p) => p.photo.gps_lat != null).length, by_year, errors: [], skipped_locked_dirs: 0 };
       return stats;
     },
+    async cleanup_scan(volume_id) {
+      const list = volume_id === 'fake:C' ? [] : (cardPhotos.get(volume_id) ?? []);
+      return list.map((p) => ({ rel_path: p.rel_path, filename: p.filename, taken_local: p.taken_local, size_bytes: p.size_bytes, ext: p.ext }));
+    },
+    async cleanup_verify(volume_id, rel_paths) {
+      return rel_paths.map((rel) => ({ rel_path: rel, filename: rel.split('/').pop() ?? rel, ok: true, reason: 'verified_saved_copy' }));
+    },
+    async cleanup_remove(volume_id, rel_paths) {
+      const list = cardPhotos.get(volume_id) ?? [];
+      const remove = new Set(rel_paths);
+      cardPhotos.set(volume_id, list.filter((p) => !remove.has(p.rel_path)));
+      return { removed: rel_paths, kept: [] };
+    },
+    async duplicates_scan(volume_id) {
+      const list = (cardPhotos.get(volume_id) ?? []).slice(0, 2);
+      if (list.length < 2) return [];
+      const copies = list.map((p) => ({ rel_path: p.rel_path, filename: p.filename, taken_local: p.taken_local, size_bytes: p.size_bytes }));
+      return [{ hash: 'mock-duplicate-hash', copies }];
+    },
+    async duplicates_remove(volume_id, keep_rel, remove_rels) {
+      const list = cardPhotos.get(volume_id) ?? [];
+      const remove = new Set(remove_rels.filter((r) => r !== keep_rel));
+      cardPhotos.set(volume_id, list.filter((p) => !remove.has(p.rel_path)));
+      return { removed: [...remove], kept: [] };
+    },
     async card_scan(volume_id) {
       const vol = volumes.find((v) => v.volume.id === volume_id);
       if (!vol || !vol.online) throw new ApiError('the card is not available', 'drive_missing');

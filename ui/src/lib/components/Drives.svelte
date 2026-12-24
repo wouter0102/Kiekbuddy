@@ -10,12 +10,14 @@
     settings,
     onRefresh,
     onOpenWizard,
+    onOpenCleanup = undefined,
   }: {
     backend: Backend;
     overview: LibraryOverview | null;
     settings: Settings | null;
     onRefresh: () => Promise<void> | void;
     onOpenWizard: (volumeId: string) => void;
+    onOpenCleanup?: (volumeId: string) => void;
   } = $props();
 
   let busy = $state<string | null>(null);
@@ -105,6 +107,9 @@
         <div class="row gap-sm" style="justify-content:flex-end">
           {#if cv.online && cv.looks_like_card}
             <button class="btn btn-primary btn-sm" onclick={() => onOpenWizard(cv.volume.id)}>{t('drives.getFromCard')}</button>
+          {/if}
+          {#if cv.online && onOpenCleanup}
+            <button class="btn btn-primary btn-sm" onclick={() => onOpenCleanup?.(cv.volume.id)}>{t('drives.freeUpSpace')}</button>
           {/if}
           {#if cv.online && cv.volume.is_removable}
             <button class="btn btn-secondary btn-sm" disabled={busy === cv.volume.id} onclick={() => eject(cv)}>

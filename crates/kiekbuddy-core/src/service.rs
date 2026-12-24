@@ -157,6 +157,46 @@ pub struct LibraryOverview {
     pub open_questions: i64,
 }
 
+/// A photo on a card/drive shown in the Free up space flow.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CleanupPhoto {
+    pub rel_path: String,
+    pub filename: String,
+    #[serde(default)]
+    pub taken_local: Option<String>,
+    pub size_bytes: u64,
+    pub ext: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CleanupCheck {
+    pub rel_path: String,
+    pub filename: String,
+    pub ok: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct CleanupReport {
+    pub removed: Vec<String>,
+    pub kept: Vec<CleanupCheck>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DuplicateCopy {
+    pub rel_path: String,
+    pub filename: String,
+    #[serde(default)]
+    pub taken_local: Option<String>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DuplicateGroup {
+    pub hash: String,
+    pub copies: Vec<DuplicateCopy>,
+}
+
 /// Counts for lightweight ingest progress polling.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct JobProgress {
@@ -1929,6 +1969,227 @@ impl AppService {
 
     pub fn recent_jobs(&self, limit: i64) -> CoreResult<Vec<Job>> {
         self.store.list_jobs(limit)
+    }
+
+    // ------------------------------------------------------------------
+    // Free up space (verified removal from a card/drive)
+    // ------------------------------------------------------------------
+
+    fn cleanup_root(&self, volume_id: &str) -> CoreResult<PathBuf> {
+        self.roots
+            .get(volume_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))
+    }
+
+    /// List removable media on a connected card/drive (read-only).
+    pub fn cleanup_scan(&self, volume_id: &str) -> CoreResult<Vec<CleanupPhoto>> {
+        let scan = self.scan_card(volume_id)?;
+        Ok(scan
+            .photos
+            .into_iter()
+            .map(|p| CleanupPhoto {
+                rel_path: p.rel_path,
+                filename: p.filename,
+                taken_local: p.taken_local,
+                size_bytes: p.size_bytes,
+                ext: p.ext,
+            })
+            .collect())
+    }
+
+    fn cleanup_check_one(&self, root: &Path, rel_path: &str, filename: &str) -> CleanupCheck {
+        let check = |ok: bool, reason: &str| CleanupCheck {
+            rel_path: rel_path.to_string(),
+            filename: filename.to_string(),
+            ok,
+            reason: reason.to_string(),
+        };
+        let Some(abs) = pathing::safe_join_rel(root, rel_path) else {
+            return check(false, "invalid_path");
+        };
+        if !abs.is_file() {
+            return check(false, "missing_on_source");
+        }
+        let Ok(hash) = hashing::full_hash_file(&abs) else {
+            return check(false, "unreadable");
+        };
+        let Ok(copies) = self.store.photos_by_content_hash(&hash) else {
+            return check(false, "lookup_failed");
+        };
+        let saved = copies.iter().any(|(vol, rel)| {
+            self.roots
+                .get(vol)
+                .and_then(|r| pathing::safe_join_rel(r, rel))
+                .map(|p| p.is_file())
+                .unwrap_or(false)
+        });
+        if saved {
+            check(true, "verified_saved_copy")
+        } else {
+            check(false, "no_saved_copy")
+        }
+    }
+
+    /// Check that every selected photo still has a verified saved copy in Kiekbuddy.
+    /// Nothing is changed on the source drive.
+    pub fn cleanup_verify(
+        &self,
+        volume_id: &str,
+        rel_paths: &[String],
+    ) -> CoreResult<Vec<CleanupCheck>> {
+        let root = self.cleanup_root(volume_id)?;
+        let scan = self.scan_card(volume_id)?;
+        let names: HashMap<&str, &str> = scan
+            .photos
+            .iter()
+            .map(|p| (p.rel_path.as_str(), p.filename.as_str()))
+            .collect();
+        let mut out = Vec::new();
+        for rel in rel_paths {
+            let name = names.get(rel.as_str()).copied().unwrap_or(rel);
+            out.push(self.cleanup_check_one(&root, rel, name));
+        }
+        Ok(out)
+    }
+
+    /// Remove selected photos from a card/drive, but only those whose saved copy
+    /// is verified. Only individual files are removed: folders (DCIM etc.) stay.
+    pub fn cleanup_remove(
+        &mut self,
+        volume_id: &str,
+        rel_paths: &[String],
+    ) -> CoreResult<CleanupReport> {
+        let root = self.cleanup_root(volume_id)?;
+        let scan = self.scan_card(volume_id)?;
+        let names: HashMap<&str, &str> = scan
+            .photos
+            .iter()
+            .map(|p| (p.rel_path.as_str(), p.filename.as_str()))
+            .collect();
+        let mut report = CleanupReport::default();
+        for rel in rel_paths {
+            let name = names.get(rel.as_str()).copied().unwrap_or(rel);
+            let check = self.cleanup_check_one(&root, rel, name);
+            if !check.ok {
+                report.kept.push(check);
+                continue;
+            }
+            let Some(abs) = pathing::safe_join_rel(&root, rel) else {
+                report.kept.push(check);
+                continue;
+            };
+            match std::fs::remove_file(&abs) {
+                Ok(()) => report.removed.push(rel.clone()),
+                Err(_) => report.kept.push(CleanupCheck {
+                    ok: false,
+                    reason: "remove_failed".into(),
+                    ..check
+                }),
+            }
+        }
+        self.invalidate_card_cache();
+        crate::logging::info(format!(
+            "cleanup on {volume_id}: removed {} files, kept {} files",
+            report.removed.len(),
+            report.kept.len()
+        ));
+        Ok(report)
+    }
+
+    /// Find files on a card/drive that are byte-identical to each other.
+    pub fn duplicates_scan(&self, volume_id: &str) -> CoreResult<Vec<DuplicateGroup>> {
+        let root = self.cleanup_root(volume_id)?;
+        let scan = self.scan_card(volume_id)?;
+        let mut by_size: HashMap<u64, Vec<CardPhoto>> = HashMap::new();
+        for p in scan.photos {
+            by_size.entry(p.size_bytes).or_default().push(p);
+        }
+        let mut groups: Vec<DuplicateGroup> = Vec::new();
+        for (_, photos) in by_size {
+            if photos.len() < 2 {
+                continue;
+            }
+            let mut by_hash: HashMap<String, Vec<DuplicateCopy>> = HashMap::new();
+            for p in photos {
+                let Some(abs) = pathing::safe_join_rel(&root, &p.rel_path) else {
+                    continue;
+                };
+                let Ok(hash) = hashing::full_hash_file(&abs) else {
+                    continue;
+                };
+                by_hash.entry(hash).or_default().push(DuplicateCopy {
+                    rel_path: p.rel_path.clone(),
+                    filename: p.filename.clone(),
+                    taken_local: p.taken_local.clone(),
+                    size_bytes: p.size_bytes,
+                });
+            }
+            for (hash, copies) in by_hash {
+                if copies.len() >= 2 {
+                    groups.push(DuplicateGroup { hash, copies });
+                }
+            }
+        }
+        groups.sort_by(|a, b| a.copies[0].filename.cmp(&b.copies[0].filename));
+        Ok(groups)
+    }
+
+    /// Remove selected duplicate copies, requiring that the kept copy exists and
+    /// has the same content hash. Only individual files are removed.
+    pub fn duplicates_remove(
+        &mut self,
+        volume_id: &str,
+        keep_rel: &str,
+        remove_rels: &[String],
+    ) -> CoreResult<CleanupReport> {
+        let root = self.cleanup_root(volume_id)?;
+        let keep_abs = pathing::safe_join_rel(&root, keep_rel)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| CoreError::NotFound(format!("kept copy {keep_rel}")))?;
+        let keep_hash =
+            hashing::full_hash_file(&keep_abs).map_err(|e| CoreError::Other(e.to_string()))?;
+        let mut report = CleanupReport::default();
+        for rel in remove_rels {
+            if rel == keep_rel {
+                continue;
+            }
+            let Some(abs) = pathing::safe_join_rel(&root, rel).filter(|p| p.is_file()) else {
+                report.kept.push(CleanupCheck {
+                    rel_path: rel.clone(),
+                    filename: rel.clone(),
+                    ok: false,
+                    reason: "missing_on_source".into(),
+                });
+                continue;
+            };
+            let hash = hashing::full_hash_file(&abs).unwrap_or_default();
+            if hash != keep_hash {
+                report.kept.push(CleanupCheck {
+                    rel_path: rel.clone(),
+                    filename: rel.clone(),
+                    ok: false,
+                    reason: "not_identical".into(),
+                });
+                continue;
+            }
+            match std::fs::remove_file(&abs) {
+                Ok(()) => report.removed.push(rel.clone()),
+                Err(_) => report.kept.push(CleanupCheck {
+                    rel_path: rel.clone(),
+                    filename: rel.clone(),
+                    ok: false,
+                    reason: "remove_failed".into(),
+                }),
+            }
+        }
+        self.invalidate_card_cache();
+        crate::logging::info(format!(
+            "duplicates cleanup on {volume_id}: removed {} files, kept {} files",
+            report.removed.len(),
+            report.kept.len()
+        ));
+        Ok(report)
     }
 
     // ------------------------------------------------------------------
