@@ -307,9 +307,11 @@
       {/if}
     </main>
 
-    <div class="help-bar">
-      <button class="help-chip" onclick={() => go('help')}>{t('app.dontKnow')}</button>
-    </div>
+    {#if route !== 'cleanup'}
+      <div class="help-bar">
+        <button class="help-chip" onclick={() => go('help')}>{t('app.dontKnow')}</button>
+      </div>
+    {/if}
   </div>
   {/if}
 

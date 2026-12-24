@@ -39,12 +39,19 @@
   let folderGroup = $state<string | null>(null);
   let folderCopy = $state<string | null>(null);
   let dupInfo = $state<string | null>(null);
+  let previewPhoto = $state<CleanupPhoto | null>(null);
+  let previewSrc = $state<string | null>(null);
+  let previewLoading = $state(false);
+  let previewError = $state<string | null>(null);
   let workLabel = $state('');
+  let loadedVolumeId = $state<string | null>(null);
+  let loadedDupVolumeId = $state<string | null>(null);
 
   const online = $derived(volumes.filter((v) => v.online));
   const volume = $derived(volumes.find((v) => v.volume.id === volumeId) ?? null);
   const volumeName = $derived(volume ? (volume.volume.worker_name ?? volume.volume.label ?? volume.volume.id) : '');
-  const isCard = $derived(!!volume && (volume.looks_like_card || volume.volume.is_removable && false));
+  const isCard = $derived(!!volume && volume.looks_like_card);
+  const isDrive = $derived(!!volume && !isCard);
 
   function takenDate(p: CleanupPhoto): string {
     return (p.taken_local ?? '').slice(0, 10);
@@ -65,10 +72,12 @@
 
   async function loadPhotos() {
     if (!volumeId) return;
+    if (loadedVolumeId === volumeId && photos.length > 0) return;
     loading = true;
     error = null;
     try {
       photos = await backend.cleanup_scan(volumeId);
+      loadedVolumeId = volumeId;
     } catch (e) {
       error = errorMessage(e);
     } finally {
@@ -76,17 +85,30 @@
     }
   }
   async function startSelect(id: string, action: 'remove' | 'duplicates' = 'remove') {
+    const sameRemoval = action === 'remove' && loadedVolumeId === id && volumeId === id && photos.length > 0;
+    const sameDuplicates = action === 'duplicates' && loadedDupVolumeId === id && volumeId === id && dupGroups.length > 0;
     volumeId = id;
     driveAction = action;
-    selected = new Set();
-    checks = [];
-    report = null;
-    dupInfo = null;
     step = action === 'duplicates' ? 'duplicates' : 'select';
     if (action === 'duplicates') {
-      await loadDuplicates();
+      if (!sameDuplicates) {
+        dupInfo = null;
+        loadedDupVolumeId = null;
+        await loadDuplicates();
+      } else {
+        // Returning to the same drive keeps the earlier choices.
+      }
     } else {
-      await loadPhotos();
+      if (!sameRemoval) {
+        selected = new Set();
+        checks = [];
+        report = null;
+        dupInfo = null;
+        loadedVolumeId = null;
+        await loadPhotos();
+      } else {
+        // Returning to the same drive keeps the photos and ticked selection.
+      }
     }
   }
   async function loadDuplicates() {
@@ -95,6 +117,7 @@
     error = null;
     try {
       dupGroups = await backend.duplicates_scan(volumeId);
+      loadedDupVolumeId = volumeId;
       const keep: Record<string, string> = {};
       const inc = new Set<string>();
       for (const g of dupGroups) {
@@ -189,6 +212,22 @@
       error = errorMessage(e);
     }
   }
+  async function openPreview(p: CleanupPhoto) {
+    previewPhoto = p;
+    previewSrc = null;
+    previewError = null;
+    previewLoading = true;
+    try {
+      previewSrc = p.photo_id != null
+        ? await backend.photo_image(p.photo_id, 'preview')
+        : await backend.card_photo(volumeId ?? '', p.rel_path);
+    } catch (e) {
+      previewError = errorMessage(e);
+    } finally {
+      previewLoading = false;
+    }
+  }
+  function closePreview() { previewPhoto = null; previewSrc = null; previewError = null; previewLoading = false; }
   function openFolder(groupHash: string, rel: string) {
     folderGroup = groupHash;
     folderCopy = rel;
@@ -294,12 +333,15 @@
           <div class="cleanup-photo-grid">
             {#each visible as p (p.rel_path)}
               {@const on = selected.has(p.rel_path)}
-              <button type="button" class="cleanup-tile" class:selected={on} aria-pressed={on} aria-label="{p.filename} — {on ? t('cleanup.tileRemove') : t('cleanup.tileStay')}" onclick={() => toggle(p.rel_path)}>
-                <span class="cleanup-tile-img">{#if p.photo_id != null}<PhotoThumb backend={backend} photoId={p.photo_id} tier="thumb" alt={p.filename} ext={p.ext} />{:else}<CardThumb backend={backend} volumeId={volumeId ?? ''} relPath={p.rel_path} alt="" video={['mp4','mov','m4v','webm','avi','mkv'].includes(p.ext.toLowerCase())} />{/if}</span>
-                <span class="cleanup-tile-check" aria-hidden="true">✓</span>
-                {#if on}<span class="cleanup-tile-tag">{t('cleanup.tileRemoveTag')}</span>{/if}
-                <span class="cleanup-tile-name">{p.filename}</span>
-              </button>
+              <div class="cleanup-tile" class:selected={on}>
+                <button type="button" class="cleanup-tile-select" aria-pressed={on} aria-label="{p.filename} — {on ? t('cleanup.tileRemove') : t('cleanup.tileStay')}" onclick={() => toggle(p.rel_path)}>
+                  <span class="cleanup-tile-img">{#if p.photo_id != null}<PhotoThumb backend={backend} photoId={p.photo_id} tier="thumb" alt={p.filename} ext={p.ext} />{:else}<CardThumb backend={backend} volumeId={volumeId ?? ''} relPath={p.rel_path} alt="" video={['mp4','mov','m4v','webm','avi','mkv'].includes(p.ext.toLowerCase())} />{/if}</span>
+                  <span class="cleanup-tile-check" aria-hidden="true">✓</span>
+                  {#if on}<span class="cleanup-tile-tag">{t('cleanup.tileRemoveTag')}</span>{/if}
+                  <span class="cleanup-tile-name">{p.filename}</span>
+                </button>
+                <button type="button" class="cleanup-tile-zoom" onclick={() => openPreview(p)} aria-label="{t('cleanup.previewAria')} {p.filename}" title="{t('cleanup.previewAria')}">🔍</button>
+              </div>
             {/each}
           </div>
         {/if}
@@ -313,30 +355,32 @@
     {:else if step === 'review'}
       <button type="button" class="back-link" onclick={() => (step = 'select')}>← {t('cleanup.back')}</button>
       <h1>{t('cleanup.reviewTitle')}</h1>
-      <p class="muted"><strong>{t('cleanup.reviewLine', { n: selectedCount })}</strong> {t('cleanup.reviewStay', { n: stayCount })}</p>
+      <p class="muted"><strong>{isDrive ? t('cleanup.reviewLineDrive', { n: selectedCount }) : t('cleanup.reviewLine', { n: selectedCount })}</strong> {isDrive ? t('cleanup.reviewStayDrive', { n: stayCount }) : t('cleanup.reviewStay', { n: stayCount })}</p>
       {#if verifyBusy}
         <div class="card card-flat cleanup-verify"><span class="spinner"></span> <span>{t('cleanup.checking')}</span></div>
       {:else if verifyDone}
         <div class="cleanup-checks card card-flat">
           {#each checks as c (c.rel_path)}
-            <div class="row" style="gap: 8px">
+            {@const photo = photos.find((p) => p.rel_path === c.rel_path)}
+            <div class="row" style="gap: 8px;padding: 6px 0;align-items:center">
               <span class={c.ok ? 'strong' : 'muted'} style={c.ok ? 'color: var(--success)' : ''}>{c.ok ? '✓' : '✕'}</span>
-              <span>{c.filename}</span>
+              <span class="grow">{c.filename}</span>
               <span class="small muted">{c.ok ? t('cleanup.checkOk') : t('cleanup.checkKept')}</span>
+              {#if photo}<button type="button" class="btn btn-ghost btn-sm" onclick={() => openPreview(photo)}>{t('cleanup.previewAria')}</button>{/if}
             </div>
           {/each}
           <p class="small muted" style="margin: 10px 0 0">{t('cleanup.verifyNote')}</p>
         </div>
         <div class="summary-box" style="display:flex;gap:0;background:var(--surface-2);border:1px solid var(--border);border-radius:16px;padding:16px 0;margin:18px 0">
-          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--danger)">{eligibleCount}</div><div class="small muted">{t('cleanup.removeThese')}</div></div>
-          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--primary)">{stayCount}</div><div class="small muted">{t('cleanup.stayThese')}</div></div>
+          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--danger)">{eligibleCount}</div><div class="small muted">{isDrive ? t('cleanup.removeTheseDrive') : t('cleanup.removeThese')}</div></div>
+          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--primary)">{stayCount}</div><div class="small muted">{isDrive ? t('cleanup.stayTheseDrive') : t('cleanup.stayThese')}</div></div>
           <div style="flex:1;padding:4px 20px"><div style="font-size:30px;font-weight:800;color:var(--success)">{eligibleCount}</div><div class="small muted">{t('cleanup.savedCopies')}</div></div>
         </div>
         <div class="callout info">{t('cleanup.confirmNote')}</div>
         <div class="row wrap" style="margin-top: 20px">
-          <button type="button" class="btn btn-primary btn-lg" onclick={() => { selected = new Set(); step = 'hub'; }}>{t('cleanup.keepSafe')}</button>
+          <button type="button" class="btn btn-primary btn-lg" onclick={() => { selected = new Set(); step = 'hub'; }}>{isDrive ? t('cleanup.keepSafeDrive') : t('cleanup.keepSafe')}</button>
           <span class="grow"></span>
-          <button type="button" class="btn btn-danger" disabled={eligibleCount === 0} onclick={confirmRemove}>{t('cleanup.removeBtn', { n: eligibleCount })}</button>
+          <button type="button" class="btn btn-danger" disabled={eligibleCount === 0} onclick={confirmRemove}>{isDrive ? t('cleanup.removeBtnDrive', { n: eligibleCount }) : t('cleanup.removeBtn', { n: eligibleCount })}</button>
         </div>
       {/if}
 
@@ -426,6 +470,27 @@
       </div>
     {/if}
   </main>
+  {#if previewPhoto}
+    <div class="cleanup-preview-overlay" role="dialog" aria-modal="true" aria-label="{t('cleanup.previewAria')} {previewPhoto.filename}" onclick={(e) => { if (e.target === e.currentTarget) closePreview(); }}>
+      <div class="cleanup-preview-box">
+        <div class="row between wrap" style="margin-bottom: 10px">
+          <strong style="font-size: 18px">{previewPhoto.filename}</strong>
+          <button type="button" class="btn btn-secondary btn-sm" onclick={closePreview} aria-label={t('common.close')}>× {t('common.close')}</button>
+        </div>
+        {#if previewLoading}<div class="center" style="padding: 60px"><span class="spinner"></span></div>
+        {:else if previewError}<div class="callout err">{previewError}</div>
+        {:else if previewSrc}<img src={previewSrc} alt={previewPhoto.filename} style="max-width: 100%; max-height: 68vh; border-radius: 12px; display: block; margin: 0 auto" />
+        {/if}
+        <div class="row wrap" style="margin-top: 12px; align-items: center">
+          <span class="small muted">{previewPhoto.taken_local?.slice(0, 10) ?? t('common.unknownDate')} · {Math.round(previewPhoto.size_bytes / 1024 / 10) / 100} MB</span>
+          <span class="grow"></span>
+          <button type="button" class="btn {selected.has(previewPhoto.rel_path) ? 'btn-danger' : 'btn-primary'}" onclick={() => toggle(previewPhoto!.rel_path)}>
+            {selected.has(previewPhoto.rel_path) ? t('cleanup.previewUnselect') : t('cleanup.previewSelect')}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -442,9 +507,12 @@
   .cleanup-check { position: absolute; top: 14px; right: 14px; width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 800; }
   .cleanup-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; padding: 14px 16px; margin: 14px 0; }
   .cleanup-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
-  .cleanup-tile { position: relative; border: 2px solid var(--border); border-radius: 14px; padding: 0; overflow: hidden; background: var(--surface); text-align: left; cursor: pointer; display: flex; flex-direction: column; }
+  .cleanup-tile { position: relative; border: 2px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); text-align: left; display: flex; flex-direction: column; }
   .cleanup-tile:hover { border-color: var(--primary); }
   .cleanup-tile.selected { border: 3px solid var(--danger); }
+  .cleanup-tile-select { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; display: flex; flex-direction: column; width: 100%; }
+  .cleanup-tile-zoom { position: absolute; right: 8px; bottom: 34px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: rgba(255,255,255,.94); cursor: pointer; display: grid; place-items: center; font-size: 16px; }
+  .cleanup-tile-zoom:hover { border-color: var(--primary); background: var(--primary-soft); }
   .cleanup-tile-img { display: block; aspect-ratio: 1; overflow: hidden; background: #e9e5db; }
   .cleanup-tile-img :global(.thumb) { width: 100%; height: 100%; }
   .cleanup-tile-check { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border-radius: 8px; border: 2px solid #fff; background: rgba(255,255,255,.9); color: transparent; display: grid; place-items: center; font-weight: 800; }
@@ -460,5 +528,7 @@
   .cleanup-dup-thumb { width: 64px; height: 64px; border-radius: 12px; overflow: hidden; border: 2px solid var(--primary); flex: 0 0 auto; display: inline-block; }
   .cleanup-folder-thumb { width: 64px; height: 64px; border-radius: 12px; overflow: hidden; border: 2px solid var(--border); flex: 0 0 auto; }
   .cleanup-dup-thumb :global(.thumb), .cleanup-folder-thumb :global(.thumb) { width: 100%; height: 100%; }
+  .cleanup-preview-overlay { position: fixed; inset: 0; z-index: 120; background: rgba(19,23,26,.82); display: grid; place-items: center; padding: 24px; }
+  .cleanup-preview-box { width: min(980px, 94vw); max-height: 92vh; overflow: auto; background: var(--surface); color: var(--ink); border-radius: 20px; padding: 20px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
   @media (max-width: 800px) { .cleanup-grid2 { grid-template-columns: 1fr; } }
 </style>
