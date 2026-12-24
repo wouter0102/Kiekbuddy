@@ -334,6 +334,29 @@ administrator PIN to review the PIN gate; setting a PIN in Settings works too
   set `KIEKBUDDY_FAKE_VOLUMES=<registry.json>` to use fake volumes instead.
   The CI workflow builds this on `ubuntu-22.04` and attaches the packages to the Release.
 
+### Fake a card and drive for local testing (Linux laptop)
+
+`scripts/dev/make_fake_volumes.py` creates a directory-backed fake SD card
+(`DCIM/100CANON`, 24 photos with EXIF dates) and a fake Seagate photo drive
+(`Foto's/2026/...`) plus a `volumes.json` registry:
+
+```bash
+python3 scripts/dev/make_fake_volumes.py /tmp/kiekbuddy-dev
+XDG_DATA_HOME=/tmp/kiekbuddy-dev/data \
+XDG_CACHE_HOME=/tmp/kiekbuddy-dev/cache \
+KIEKBUDDY_FAKE_VOLUMES=/tmp/kiekbuddy-dev/volumes.json \
+  ~/.local/bin/Kiekbuddy.AppImage
+```
+
+The app sees both fake volumes through the real Rust backend (search, scan,
+ingest wizard, verified copy into the fake HDD, undo, eject). Rename the card
+folder to simulate unplugging/replugging:
+`mv /tmp/kiekbuddy-dev/card /tmp/kiekbuddy-dev/card.off` and back. Because
+`XDG_DATA_HOME`/`XDG_CACHE_HOME` point inside `/tmp`, the real Kiekbuddy
+library stays untouched. For UI-only flows the browser mock (`cd ui && npm run
+dev`, 208 library photos + 240-photo fake card) also works without building the
+Rust shell.
+
 ### First step on the target PC
 
 The normal setup is **Settings → Locations** (see the table above). The legacy
