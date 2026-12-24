@@ -287,7 +287,7 @@
         {/if}
         <div class="cleanup-footer">
           <span class="grow"><strong>{t('cleanup.selectedCount', { n: selectedCount })}</strong> · {t('cleanup.stayCount', { n: stayCount })}</span>
-          <button type="button" class="btn btn-secondary" onclick={() => (step = 'hub')}>{t('common.cancel')}</button>
+          <span class="grow"></span>
           <button type="button" class="btn btn-primary" disabled={selectedCount === 0} onclick={openReview}>{t('cleanup.reviewBtn', { n: selectedCount })}</button>
         </div>
       {/if}
@@ -380,7 +380,6 @@
           {/each}
         </div>
         <div class="row wrap" style="margin-top: 20px">
-          <button type="button" class="btn btn-secondary" onclick={() => (step = 'hub')}>{t('common.cancel')}</button>
           <span class="grow"></span>
           <button type="button" class="btn btn-danger" disabled={dupIncluded.size === 0} onclick={confirmRemove}>{t('cleanup.dupRemoveBtn', { n: [...dupIncluded].reduce((s, h) => s + Math.max(0, (dupGroups.find((g) => g.hash === h)?.copies.length ?? 1) - 1), 0) })}</button>
         </div>
@@ -402,9 +401,6 @@
           </div>
         {/each}
         <p class="small muted" style="margin: 12px 0 0">{t('cleanup.folderOtherFiles')}</p>
-      </div>
-      <div class="row wrap" style="margin-top: 18px">
-        <button type="button" class="btn btn-secondary" onclick={() => (step = 'duplicates')}>← {t('cleanup.backDup')}</button>
       </div>
     {/if}
   </main>

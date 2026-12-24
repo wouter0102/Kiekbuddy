@@ -472,9 +472,11 @@
         {/if}
       {/if}
       <button class="vbtn" class:on={infoOpen && !slideshow} onclick={toggleInfo} aria-pressed={infoOpen}>{t('viewer.info')}</button>
-      <button class="vbtn" class:on={slideshow} onclick={toggleSlideshow} aria-pressed={slideshow} title={t('viewer.slideshowTitle')}>
-        {slideshow ? t('viewer.slideshowPause') : t('viewer.slideshow')}
-      </button>
+      {#if !slideshow}
+        <button class="vbtn" class:on={slideshow} onclick={toggleSlideshow} aria-pressed={slideshow} title={t('viewer.slideshowTitle')}>
+          {t('viewer.slideshow')}
+        </button>
+      {/if}
       <button class="vbtn" onclick={toggleFullscreen} class:on={fullscreen} title={t('viewer.fullscreenTitle')}>
         {fullscreen ? t('viewer.small') : t('viewer.big')}
       </button>
