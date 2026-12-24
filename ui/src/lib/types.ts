@@ -418,8 +418,8 @@ export interface Backend {
   duplicates_scan(volume_id: string): Promise<DuplicateGroup[]>;
   duplicates_remove(volume_id: string, keep_rel: string, remove_rels: string[]): Promise<CleanupReport>;
   duplicates_rename(volume_id: string, rel_path: string, new_name: string): Promise<string>;
-  plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null): Promise<IngestPlan>;
-  start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null): Promise<Job>;
+  plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null, destination_folder?: string | null): Promise<IngestPlan>;
+  start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null, destination_folder?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;
   job_view(job_id: string): Promise<JobView>;
   job_progress(job_id: string): Promise<JobProgress>;

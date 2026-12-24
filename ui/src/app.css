@@ -287,7 +287,7 @@ img { max-width: 100%; display: block; }
 .viewer-zoom { font-size: 14px; color: var(--viewer-muted); min-width: 54px; text-align: center; font-variant-numeric: tabular-nums; }
 .viewer.slideshow .viewer-top, .viewer.slideshow .viewer-bottom { opacity: 0; pointer-events: none; visibility: hidden; }
 .viewer.slideshow.show-controls .viewer-top, .viewer.slideshow.show-controls .viewer-bottom { opacity: 1; pointer-events: auto; visibility: visible; }
-.viewer.slideshow .viewer-nav, .viewer.slideshow .viewer-back-big, .viewer.slideshow .viewer-info, .viewer.slideshow .viewer-badge { display: none; }
+.viewer.slideshow .viewer-nav, .viewer.slideshow .viewer-info, .viewer.slideshow .viewer-badge { display: none; }
 .viewer.hide-cursor { cursor: none; }
 
 /* ---------- Toasts ---------- */

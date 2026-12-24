@@ -77,6 +77,25 @@
 
 <div class="split">
   <section class="stack" aria-label={t('help.sectionAria')}>
+    <div class="card card-flat">
+      <label class="field">
+        <span style="font-weight: 700; font-size: 18px">{t('help.searchTitle')}</span>
+        <input class="input" type="search" placeholder={t('help.searchPlaceholder')} bind:value={query} />
+      </label>
+      {#if query.trim() && results.length === 0}
+        <div class="callout warn" style="margin-top: 12px">
+          {t('help.noResult', { name: workerName })}
+        </div>
+      {/if}
+    </div>
+
+    {#each results as topic (topic.id)}
+      <article class="card topic">
+        <h2>{topic.title}</h2>
+        <p>{topic.body}</p>
+      </article>
+    {/each}
+
     <div class="card question-card">
       <h2>{t('help.askTitle')}</h2>
       <p class="small muted">{t('help.askSub')}</p>
@@ -113,24 +132,6 @@
       </div>
     </div>
 
-    <div class="card card-flat">
-      <label class="field">
-        <span style="font-weight: 700; font-size: 18px">{t('help.searchTitle')}</span>
-        <input class="input" type="search" placeholder={t('help.searchPlaceholder')} bind:value={query} />
-      </label>
-      {#if query.trim() && results.length === 0}
-        <div class="callout warn" style="margin-top: 12px">
-          {t('help.noResult', { name: workerName })}
-        </div>
-      {/if}
-    </div>
-
-    {#each results as topic (topic.id)}
-      <article class="card topic">
-        <h2>{topic.title}</h2>
-        <p>{topic.body}</p>
-      </article>
-    {/each}
   </section>
 
   <aside class="stack" aria-label={t('help.contactAria')}>

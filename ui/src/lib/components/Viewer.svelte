@@ -238,11 +238,8 @@
   // Reveal controls on mouse movement during the slideshow, then fade them out.
   function wakeControls() {
     if (!slideshow) return;
+    // Keep controls visible during slideshow for accessibility.
     showControls = true;
-    if (controlsTimer) clearTimeout(controlsTimer);
-    controlsTimer = setTimeout(() => {
-      showControls = false;
-    }, 2500);
   }
 
   function stopSlideshow() {
@@ -455,7 +452,7 @@
   tabindex="-1"
   class:slideshow={slideshow}
   class:show-controls={showControls}
-  class:hide-cursor={slideshow && !showControls}
+  class:hide-cursor={false}
   role="dialog"
   aria-modal="true"
   aria-label={t('viewer.aria', { context: contextLabel })}

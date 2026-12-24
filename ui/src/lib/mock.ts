@@ -653,10 +653,10 @@ export function createMockBackend(): Backend {
       };
       return scan;
     },
-    async plan_ingest(volume_id, selected, album_id, destination_volume_id = null) {
+    async plan_ingest(volume_id, selected, album_id, destination_volume_id = null, _destination_folder = null) {
       return computePlan(volume_id, selected, album_id, destination_volume_id).plan;
     },
-    async start_ingest(volume_id, selected, album_id, keep_duplicates, destination_volume_id = null) {
+    async start_ingest(volume_id, selected, album_id, keep_duplicates, destination_volume_id = null, _destination_folder = null) {
       const { plan, planned } = computePlan(volume_id, selected, album_id, destination_volume_id);
       if (plan.selected_count === 0) throw new ApiError('no photos chosen', 'invalid_input');
       if (plan.issues.length > 0) throw new ApiError(plan.issues[0].message, plan.issues[0].code);

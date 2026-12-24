@@ -1538,6 +1538,7 @@ impl AppService {
         selected: Option<&[String]>,
         album_id: Option<i64>,
         destination_volume_id: Option<&str>,
+        destination_folder: Option<&str>,
     ) -> CoreResult<(IngestPlan, Vec<PlannedItem>, Vec<&'static str>)> {
         let root = self
             .roots
@@ -1619,14 +1620,19 @@ impl AppService {
                         .as_deref()
                         .and_then(|d| d.get(8..10))
                         .and_then(|d| d.parse::<u32>().ok());
-                    let dir = pathing::dest_rel_dir_structured(
-                        p.taken_year,
-                        p.taken_month,
-                        day,
-                        &settings.folder_structure,
-                        &settings.folder_template,
-                        &settings.language,
-                    );
+                    let explicit_folder = destination_folder
+                        .map(pathing::normalize_rel)
+                        .filter(|f| !f.is_empty() && pathing::is_safe_rel(f));
+                    let dir = explicit_folder.unwrap_or_else(|| {
+                        pathing::dest_rel_dir_structured(
+                            p.taken_year,
+                            p.taken_month,
+                            day,
+                            &settings.folder_structure,
+                            &settings.folder_template,
+                            &settings.language,
+                        )
+                    });
                     let dest_rel = format!("{}/{}", dir, pathing::sanitize_filename(&p.filename));
                     if !target_names.contains(&label) {
                         target_names.push(label);
@@ -1732,7 +1738,28 @@ impl AppService {
         destination_volume_id: Option<&str>,
     ) -> CoreResult<IngestPlan> {
         Ok(self
-            .build_plan(volume_id, selected, album_id, destination_volume_id)?
+            .build_plan(volume_id, selected, album_id, destination_volume_id, None)?
+            .0)
+    }
+
+    /// Like [`plan_ingest_to`], but save directly inside an explicit folder on
+    /// the destination drive instead of the automatic folder structure.
+    pub fn plan_ingest_to_folder(
+        &self,
+        volume_id: &str,
+        selected: Option<&[String]>,
+        album_id: Option<i64>,
+        destination_volume_id: Option<&str>,
+        destination_folder: Option<&str>,
+    ) -> CoreResult<IngestPlan> {
+        Ok(self
+            .build_plan(
+                volume_id,
+                selected,
+                album_id,
+                destination_volume_id,
+                destination_folder,
+            )?
             .0)
     }
 
@@ -1758,8 +1785,33 @@ impl AppService {
         destination_volume_id: Option<&str>,
         keep_duplicates: &[String],
     ) -> CoreResult<Job> {
-        let (plan, planned, _) =
-            self.build_plan(volume_id, selected, album_id, destination_volume_id)?;
+        self.start_ingest_to_folder(
+            volume_id,
+            selected,
+            album_id,
+            destination_volume_id,
+            None,
+            keep_duplicates,
+        )
+    }
+
+    /// Like [`start_ingest_to`], with an explicit destination folder on the drive.
+    pub fn start_ingest_to_folder(
+        &mut self,
+        volume_id: &str,
+        selected: Option<&[String]>,
+        album_id: Option<i64>,
+        destination_volume_id: Option<&str>,
+        destination_folder: Option<&str>,
+        keep_duplicates: &[String],
+    ) -> CoreResult<Job> {
+        let (plan, planned, _) = self.build_plan(
+            volume_id,
+            selected,
+            album_id,
+            destination_volume_id,
+            destination_folder,
+        )?;
         if plan.selected_count == 0 {
             return Err(CoreError::InvalidInput(
                 "er zijn geen foto's gekozen".to_string(),

@@ -69,6 +69,8 @@
     );
   });
   let destinationId = $state<string | null>(null);
+  let destMode = $state<'drive' | 'folder'>('drive');
+  let destFolder = $state("Foto's / Vakantie 2026");
   let destinationChoices = $derived.by<ConnectedVolume[]>(() => {
     const online = volumes.filter((v) => v.online && v.volume.id !== activeId);
     const pref = settings?.destination_volume_id;
@@ -259,7 +261,7 @@
     planLoading = true;
     planError = null;
     try {
-      plan = await backend.plan_ingest(sourceId(), [...selected], null, destinationId);
+      plan = await backend.plan_ingest(sourceId(), [...selected], null, destinationId, destMode === 'folder' ? destFolder.trim() : null);
       conflictIdx = 0;
       keepDups = [];
       step = 'confirm';
@@ -299,7 +301,7 @@
     step = 'copying';
     jobBusy = true;
     try {
-      const job = await backend.start_ingest(sourceId(), [...selected], null, keepDups, destinationId);
+      const job = await backend.start_ingest(sourceId(), [...selected], null, keepDups, destinationId, destMode === 'folder' ? destFolder.trim() : null);
       jobId = job.id;
       await runJob(job.id);
     } catch (e) {
@@ -475,6 +477,22 @@
               <span class="small muted">{t('wizard.destinationChoiceNote')}</span>
             {/if}
           </label>
+          <div class="field" style="margin-top: 12px">
+            <span>{t('wizard.saveWhere')}</span>
+            <div class="row wrap" role="group" aria-label={t('wizard.saveWhere')}>
+              <button type="button" class="chip" class:active={destMode === 'drive'} aria-pressed={destMode === 'drive'} onclick={() => (destMode = 'drive')}>{t('wizard.saveToDrive')}</button>
+              <button type="button" class="chip" class:active={destMode === 'folder'} aria-pressed={destMode === 'folder'} onclick={() => (destMode = 'folder')}>{t('wizard.saveToFolder')}</button>
+            </div>
+          </div>
+          {#if destMode === 'drive'}
+            <p class="small muted" style="margin-top: 8px">{t('wizard.saveToDriveNote')}</p>
+          {:else}
+            <label class="field" style="margin-top: 10px">
+              <span>{t('wizard.folderOnDrive')}</span>
+              <input class="input" bind:value={destFolder} placeholder="Foto's / Vakantie 2026" />
+            </label>
+            <p class="small muted" style="margin-top: 6px">{t('wizard.saveToFolderNote')}</p>
+          {/if}
           {#if scan.photos.length > 0}
             <div class="samples" aria-hidden="true">
               {#each scan.photos.slice(0, 6) as p (p.rel_path)}
@@ -488,7 +506,7 @@
               <button class="btn btn-secondary btn-sm" onclick={backToSource}>{t('wizard.otherDrive')}</button>
             {/if}
             <span class="push"></span>
-            <button class="btn btn-primary btn-lg" disabled={scan.photos.length === 0 || !destinationId} onclick={goChoose}>{t('common.next')}</button>
+            <button class="btn btn-primary btn-lg" disabled={scan.photos.length === 0 || !destinationId || (destMode === 'folder' && !destFolder.trim())} onclick={goChoose}>{t('common.next')}</button>
           </div>
         {/if}
       {:else if step === 'choose' && scan}
