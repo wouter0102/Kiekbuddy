@@ -3,6 +3,7 @@
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
+  import AppIcon from './AppIcon.svelte';
   import { formatDate, formatMonth, formatMonthShort, photoCount, volumeDisplayName } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, getLocale } from '../i18n.svelte';
@@ -478,7 +479,7 @@
 {#if overview}
   {#if cardVol && showCardStrip}
     <div class="card-strip" role="status">
-      <span aria-hidden="true" class="strip-icon">💳</span>
+      <span aria-hidden="true" class="strip-icon"><AppIcon name="card" size={26} /></span>
       <strong class="grow">{t('library.cardIn', { name: volumeDisplayName(cardVol.volume, t('common.driveFallback')) })}</strong>
       <button class="btn btn-primary" onclick={() => onOpenWizard(cardVol!.volume.id)}>{t('library.cardSave')}</button>
       <button class="btn btn-ghost" onclick={() => (dismissedCard = cardVol!.volume.id)}>{t('common.notNow')}</button>

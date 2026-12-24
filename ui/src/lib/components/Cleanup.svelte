@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DuplicateGroup, PhotoFilter } from '../types';
   import CardThumb from './CardThumb.svelte';
+  import AppIcon from './AppIcon.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { errorMessage } from '../state/toasts.svelte';
 
@@ -204,7 +205,7 @@
           {@const name = v.volume.worker_name ?? v.volume.label ?? v.volume.id}
           <button type="button" class="cleanup-card" class:selected={volumeId === v.volume.id} onclick={() => { volumeId = v.volume.id; }}>
             {#if volumeId === v.volume.id}<span class="cleanup-check" aria-hidden="true">✓</span>{/if}
-            <span class="cleanup-icon" aria-hidden="true">{v.looks_like_card ? '💳' : '🖴'}</span>
+            <span class="cleanup-icon" aria-hidden="true"><AppIcon name={v.looks_like_card ? 'card' : 'drive'} size={28} /></span>
             <span class="grow">
               <strong>{name}</strong>
               <span class="small muted">{v.volume.label}{#if v.volume.last_letter} · {v.volume.last_letter}:{/if}</span>
