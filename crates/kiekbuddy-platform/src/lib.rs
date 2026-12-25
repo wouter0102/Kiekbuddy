@@ -13,6 +13,7 @@ pub mod fake;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod thumb;
+pub mod trash;
 #[cfg(windows)]
 pub mod windows;
 
@@ -36,6 +37,7 @@ pub fn default_platform() -> kiekbuddy_core::platform::PlatformHandles {
             ejector: Arc::new(windows::WindowsEjector),
             thumbnails: Arc::new(ImageThumbnailer),
             clock: Arc::new(kiekbuddy_core::platform::SystemClock::new()),
+            trash: Arc::new(trash::SystemTrash),
         }
     }
     #[cfg(target_os = "linux")]
@@ -54,6 +56,7 @@ pub fn default_platform() -> kiekbuddy_core::platform::PlatformHandles {
             ejector: Arc::new(linux::LinuxEjector),
             thumbnails: Arc::new(ImageThumbnailer),
             clock: Arc::new(kiekbuddy_core::platform::SystemClock::new()),
+            trash: Arc::new(trash::SystemTrash),
         }
     }
     #[cfg(not(any(windows, target_os = "linux")))]

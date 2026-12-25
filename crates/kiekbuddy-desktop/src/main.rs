@@ -13,9 +13,9 @@ use kiekbuddy_core::indexer::ScanStats;
 use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
 use kiekbuddy_core::service::{
-    CardScan, CleanupCheck, CleanupPhoto, CleanupReport, DuplicateGroup, FolderDrive,
-    FolderListing, ImagePlan, IngestPlan, JobProgress, JobView, LibraryOverview, UnfinishedJob,
-    THUMB_SIZE,
+    CardScan, CleanupCheck, CleanupPhoto, CleanupReport, DeleteOverview, DeleteReport,
+    DuplicateGroup, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobProgress, JobView,
+    LibraryOverview, UnfinishedJob, THUMB_SIZE,
 };
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
@@ -409,6 +409,36 @@ async fn cleanup_remove(
     rel_paths: Vec<String>,
 ) -> Result<CleanupReport, WireError> {
     run_blocking(&state, move |s| s.cleanup_remove(&volume_id, &rel_paths)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn delete_overview(
+    state: State<'_, Shared>,
+    volume_id: String,
+) -> Result<DeleteOverview, WireError> {
+    run_blocking(&state, move |s| s.delete_overview(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn delete_files(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_paths: Vec<String>,
+    permanent: bool,
+) -> Result<DeleteReport, WireError> {
+    run_blocking(&state, move |s| {
+        s.delete_files(&volume_id, &rel_paths, permanent)
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn restore_deleted(
+    state: State<'_, Shared>,
+    volume_id: String,
+    rel_paths: Vec<String>,
+) -> Result<Vec<String>, WireError> {
+    run_blocking(&state, move |s| s.restore_deleted(&volume_id, &rel_paths)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1131,6 +1161,9 @@ fn main() {
             run_job,
             unfinished_job,
             abandon_job,
+            delete_overview,
+            delete_files,
+            restore_deleted,
             job_view,
             job_progress,
             undo_job,

@@ -430,6 +430,9 @@ export interface Backend {
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null, destination_folder?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;
   unfinished_job(): Promise<UnfinishedJob | null>;
+  delete_overview(volume_id: string): Promise<DeleteOverview>;
+  delete_files(volume_id: string, rel_paths: string[], permanent: boolean): Promise<DeleteReport>;
+  restore_deleted(volume_id: string, rel_paths: string[]): Promise<string[]>;
   abandon_job(job_id: string): Promise<void>;
   job_view(job_id: string): Promise<JobView>;
   job_progress(job_id: string): Promise<JobProgress>;
@@ -463,4 +466,23 @@ export interface Backend {
   app_version(): Promise<string>;
   check_update(): Promise<UpdateInfo | null>;
   install_update(): Promise<void>;
+}
+
+export interface DeleteOverview {
+  has_bin: boolean;
+  saved: string[];
+}
+export interface DeleteReport {
+  removed: string[];
+  kept: CleanupCheck[];
+}
+/** What the delete dialog needs; the callbacks keep the screen behind it right. */
+export interface DeleteRequest {
+  volumeId: string;
+  items: CleanupPhoto[];
+  hasBin: boolean;
+  saved: Set<string>;
+  onReview?: () => void;
+  onRemoved: (relPaths: string[]) => void;
+  onRestored: (relPaths: string[]) => void;
 }

@@ -86,6 +86,10 @@ img { max-width: 100%; display: block; }
 .btn-ghost:hover { background: var(--primary-soft); }
 .btn-warning { background: var(--warning-soft); border-color: #e4c99b; color: #6e410c; }
 .btn-danger-soft { background: var(--danger-soft); border-color: #ecc3bd; color: #7a1a12; }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn-danger:hover { background: #7a1a12; border-color: #7a1a12; }
+.back-link { display: inline-flex; align-items: center; min-height: 40px; padding: 4px 8px 4px 0; border: 0; background: none; color: var(--primary); font: inherit; font-weight: 700; cursor: pointer; }
+.back-link:hover { text-decoration: underline; }
 .btn-lg { min-height: 56px; font-size: 20px; padding: 12px 26px; min-width: 180px; }
 .btn-sm { min-height: 40px; font-size: 16px; padding: 6px 14px; min-width: 0; }
 .btn-icon { width: 48px; min-width: 48px; padding: 0; border-radius: 50%; }

@@ -717,6 +717,15 @@ impl Store {
         Ok(())
     }
 
+    /// The file is back (undo of a delete): show it again, albums included.
+    pub fn mark_photo_present(&self, volume_id: &str, rel_path: &str) -> CoreResult<()> {
+        self.conn.execute(
+            "UPDATE photos SET missing = 0 WHERE volume_id = ?1 AND rel_path_key = ?2",
+            params![volume_id, crate::pathing::rel_path_key(rel_path)],
+        )?;
+        Ok(())
+    }
+
     /// The file was renamed by Kiekbuddy: keep its index entry and albums.
     pub fn rename_photo_path(
         &self,

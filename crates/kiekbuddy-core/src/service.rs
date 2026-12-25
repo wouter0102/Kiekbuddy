@@ -180,6 +180,21 @@ pub struct UnfinishedJob {
     pub left: usize,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeleteOverview {
+    /// Deleted files can go to the computer's Trash / Recycle Bin.
+    pub has_bin: bool,
+    /// Files that also exist on another connected drive.
+    pub saved: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct DeleteReport {
+    pub removed: Vec<String>,
+    /// Files that are still there, with the reason.
+    pub kept: Vec<CleanupCheck>,
+}
+
 /// A photo on a card/drive shown in the Free up space flow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CleanupPhoto {
@@ -2300,6 +2315,173 @@ impl AppService {
             report.kept.len()
         ));
         Ok(report)
+    }
+
+    // ------------------------------------------------------------------
+    // Deleting photos the user does not want
+    // ------------------------------------------------------------------
+
+    /// What the user has to know before deleting from this drive: whether there
+    /// is a bin, and which files are also somewhere else.
+    pub fn delete_overview(&self, volume_id: &str) -> CoreResult<DeleteOverview> {
+        let root = self.cleanup_root(volume_id)?;
+        let everything = self.store.list_photos(&PhotoFilter {
+            limit: Some(1_000_000),
+            ..Default::default()
+        })?;
+        let mut elsewhere: HashMap<(u64, String), Vec<(String, String)>> = HashMap::new();
+        for p in everything {
+            if p.volume_id != volume_id && !pathing::is_in_bin(&p.rel_path) {
+                if let Some(partial) = p.partial_hash {
+                    elsewhere
+                        .entry((p.size_bytes, partial))
+                        .or_default()
+                        .push((p.volume_id, p.rel_path));
+                }
+            }
+        }
+        let indexed = self.store.list_photos(&PhotoFilter {
+            volume_id: Some(volume_id.to_string()),
+            limit: Some(1_000_000),
+            ..Default::default()
+        })?;
+        let here: Vec<(String, u64, Option<String>)> = if indexed.is_empty() {
+            self.scan_card(volume_id)?
+                .photos
+                .into_iter()
+                .map(|p| (p.rel_path, p.size_bytes, p.partial_hash))
+                .collect()
+        } else {
+            indexed
+                .into_iter()
+                .map(|p| (p.rel_path, p.size_bytes, p.partial_hash))
+                .collect()
+        };
+        let saved = here
+            .into_iter()
+            .filter(|(rel, size, partial)| {
+                let Some(partial) = partial else { return false };
+                let mine = pathing::join_rel(&root, rel);
+                elsewhere
+                    .get(&(*size, partial.clone()))
+                    .is_some_and(|copies| {
+                        copies.iter().any(|(vol, copy)| {
+                            self.roots
+                                .get(vol)
+                                .and_then(|r| pathing::safe_join_rel(r, copy))
+                                .is_some_and(|copy| {
+                                    // The index may be old: the copy must still
+                                    // have the same size.
+                                    fs::metadata(&copy).is_ok_and(|m| m.len() == *size)
+                                        && matches!(
+                                            same_file::is_same_file(&mine, &copy),
+                                            Ok(false)
+                                        )
+                                })
+                        })
+                    })
+            })
+            .map(|(rel, _, _)| rel)
+            .collect();
+        Ok(DeleteOverview {
+            has_bin: self.platform.trash.has_bin(&root),
+            saved,
+        })
+    }
+
+    /// A photo or video file that really is on this drive (no links, nothing in
+    /// a bin, no way out through a linked folder).
+    fn deletable(root: &Path, rel_path: &str) -> Result<PathBuf, &'static str> {
+        let abs = pathing::safe_join_rel(root, rel_path).ok_or("invalid_path")?;
+        if pathing::is_in_bin(rel_path) || !exif::is_media_path(&abs) {
+            return Err("invalid_path");
+        }
+        let meta = fs::symlink_metadata(&abs).map_err(|_| "missing_on_source")?;
+        if !meta.is_file() {
+            return Err("invalid_path");
+        }
+        let real_root = fs::canonicalize(root).map_err(|_| "missing_on_source")?;
+        let real = fs::canonicalize(&abs).map_err(|_| "missing_on_source")?;
+        if !real.starts_with(real_root) {
+            return Err("invalid_path");
+        }
+        Ok(real)
+    }
+
+    /// Delete photos the user does not want. `permanent` must be what the user
+    /// was told: `false` moves to the bin and never deletes for good, `true` is
+    /// only accepted on a drive without a bin.
+    pub fn delete_files(
+        &mut self,
+        volume_id: &str,
+        rel_paths: &[String],
+        permanent: bool,
+    ) -> CoreResult<DeleteReport> {
+        let root = self.cleanup_root(volume_id)?;
+        if permanent == self.platform.trash.has_bin(&root) {
+            return Err(CoreError::InvalidInput(
+                "the Trash on this drive changed, please look again".to_string(),
+            ));
+        }
+        let mut report = DeleteReport::default();
+        for rel in rel_paths {
+            let result = Self::deletable(&root, rel).and_then(|path| {
+                if permanent {
+                    fs::remove_file(&path).map_err(|_| "remove_failed")
+                } else {
+                    self.platform.trash.move_to_bin(&path).map_err(|e| {
+                        crate::logging::warn(format!("not moved to the bin: {rel}: {e}"));
+                        "bin_failed"
+                    })
+                }
+            });
+            match result {
+                Ok(()) => {
+                    self.forget_removed(volume_id, rel);
+                    report.removed.push(rel.clone());
+                }
+                Err(reason) => report.kept.push(CleanupCheck {
+                    rel_path: rel.clone(),
+                    filename: rel.rsplit('/').next().unwrap_or(rel).to_string(),
+                    ok: false,
+                    reason: reason.to_string(),
+                }),
+            }
+        }
+        self.invalidate_card_cache();
+        crate::logging::info(format!(
+            "delete on {volume_id} ({}): removed {} files, kept {} files",
+            if permanent { "for good" } else { "to bin" },
+            report.removed.len(),
+            report.kept.len()
+        ));
+        Ok(report)
+    }
+
+    /// Undo: take files back out of the bin.
+    pub fn restore_deleted(
+        &mut self,
+        volume_id: &str,
+        rel_paths: &[String],
+    ) -> CoreResult<Vec<String>> {
+        let root = self.cleanup_root(volume_id)?;
+        let real_root = fs::canonicalize(&root).map_err(|e| CoreError::Other(e.to_string()))?;
+        let paths: HashMap<PathBuf, &String> = rel_paths
+            .iter()
+            .filter(|rel| pathing::is_safe_rel(rel))
+            .map(|rel| (pathing::join_rel(&real_root, rel), rel))
+            .collect();
+        let wanted: Vec<PathBuf> = paths.keys().cloned().collect();
+        let mut restored = Vec::new();
+        for path in self.platform.trash.restore(&wanted)? {
+            if let Some(rel) = paths.get(&path) {
+                self.store.mark_photo_present(volume_id, rel)?;
+                restored.push((*rel).clone());
+            }
+        }
+        self.invalidate_card_cache();
+        crate::logging::info(format!("put back {} files on {volume_id}", restored.len()));
+        Ok(restored)
     }
 
     /// Find files on a card/drive that are byte-identical to each other.

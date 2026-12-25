@@ -15,6 +15,7 @@
     contextLabel = t('viewer.defaultContext'),
     settings = null,
     onClose,
+    onDelete,
   }: {
     backend: Backend;
     items: LibraryItem[];
@@ -22,6 +23,7 @@
     contextLabel?: string;
     settings?: Settings | null;
     onClose: () => void;
+    onDelete: (item: LibraryItem) => void;
   } = $props();
 
   const ZOOM_STEPS = [1, 1.5, 2, 3, 4];
@@ -57,6 +59,10 @@
   let dragOriginX = 0;
   let dragOriginY = 0;
 
+  // After a delete the list gets shorter: stay on a photo that exists.
+  $effect(() => {
+    if (index >= items.length && items.length > 0) index = items.length - 1;
+  });
   let cur = $derived(items[index]);
   let total = $derived(items.length);
   let position = $derived(index + 1);
@@ -373,6 +379,8 @@
 
   function onKey(e: KeyboardEvent) {
     const el = e.target as HTMLElement | null;
+    // The delete question and its result have their own keys.
+    if (el?.closest('.delete-back, .undo-bar')) return;
     if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
     if (e.key === 'Tab') {
       trapTabKey(e, dialogEl);
@@ -469,6 +477,9 @@
         {#if zoomed}
           <button class="vbtn" onclick={zoomReset} title={t('viewer.fitTitle')}>{t('viewer.fit')}</button>
         {/if}
+      {/if}
+      {#if !slideshow && cur?.volume_online}
+        <button class="vbtn" onclick={() => onDelete(cur)}>🗑 {t('viewer.delete')}</button>
       {/if}
       <button class="vbtn" class:on={infoOpen && !slideshow} onclick={toggleInfo} aria-pressed={infoOpen}>{t('viewer.info')}</button>
       {#if !slideshow}

@@ -185,8 +185,51 @@ impl Clock for ManualClock {
 }
 
 /// Bundled fake platform: provider + ejector share one registry.
+/// A bin that keeps thrown-away files in memory-mapped side files, for tests.
+#[derive(Default)]
+pub struct FakeTrash {
+    /// Set to pretend the drive has no bin (a memory card on Windows).
+    pub no_bin: std::sync::atomic::AtomicBool,
+    items: std::sync::Mutex<Vec<(PathBuf, Vec<u8>)>>,
+}
+
+impl kiekbuddy_core::platform::Trash for FakeTrash {
+    fn has_bin(&self, _root: &Path) -> bool {
+        !self.no_bin.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn move_to_bin(&self, path: &Path) -> CoreResult<()> {
+        if !self.has_bin(path) {
+            return Err(kiekbuddy_core::CoreError::Other("no bin".into()));
+        }
+        let bytes = std::fs::read(path)?;
+        std::fs::remove_file(path)?;
+        if let Ok(mut items) = self.items.lock() {
+            items.push((path.to_path_buf(), bytes));
+        }
+        Ok(())
+    }
+
+    fn restore(&self, paths: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        let mut restored = Vec::new();
+        if let Ok(mut items) = self.items.lock() {
+            for path in paths {
+                if let Some(at) = items.iter().rposition(|(p, _)| p == path) {
+                    if !path.exists() {
+                        std::fs::write(path, &items[at].1)?;
+                        items.remove(at);
+                        restored.push(path.clone());
+                    }
+                }
+            }
+        }
+        Ok(restored)
+    }
+}
+
 #[derive(Clone)]
 pub struct FakePlatform {
+    pub trash: Arc<FakeTrash>,
     pub provider: Arc<FakeVolumeProvider>,
     pub ejector: Arc<FakeEjector>,
     pub thumbnails: Arc<ImageThumbnailer>,
@@ -204,6 +247,7 @@ impl FakePlatform {
             provider,
             ejector,
             thumbnails: Arc::new(ImageThumbnailer),
+            trash: Arc::default(),
             clock: Arc::new(ManualClock::new(0)),
         }
     }
@@ -215,6 +259,7 @@ impl FakePlatform {
             ejected: Arc::new(Mutex::new(Vec::new())),
         });
         Ok(FakePlatform {
+            trash: Arc::default(),
             provider: Arc::new(provider),
             ejector,
             thumbnails: Arc::new(ImageThumbnailer),
@@ -241,6 +286,7 @@ impl FakePlatform {
             ejector: self.ejector.clone(),
             thumbnails: self.thumbnails.clone(),
             clock: self.clock.clone(),
+            trash: self.trash.clone(),
         }
     }
 }

@@ -14,6 +14,7 @@
     dataVersion = 0,
     onOpenViewer,
     onOpenWizard,
+    onDeletePhotos,
   }: {
     backend: Backend;
     overview: LibraryOverview | null;
@@ -21,6 +22,8 @@
     onOpenViewer: (photoId: number, filter: PhotoFilter, contextLabel: string) => void;
     /** `null` = let the wizard ask which connected drive/card to use. */
     onOpenWizard: (volumeId: string | null) => void;
+    /** `null` = let the user choose the drive first. */
+    onDeletePhotos: (volumeId: string | null) => void;
   } = $props();
 
   let search = $state('');
@@ -473,6 +476,13 @@
     pickerYear = null;
   }
 
+  /** Choosing works per drive: the shown one, or the only one there is. */
+  function choosePhotosToDelete() {
+    const online = (overview?.volumes ?? []).filter((v) => v.online && !v.looks_like_card);
+    const shown = online.find((v) => v.volume.id === volumeId);
+    onDeletePhotos(shown?.volume.id ?? (online.length === 1 ? online[0].volume.id : null));
+  }
+
   function openItem(item: LibraryItem) {
     onOpenViewer(item.photo.id, buildFilter(), contextLabel);
   }
@@ -509,6 +519,7 @@
         📅 {dateButtonLabel}
       </button>
       <button class="chip" onclick={enterFolders}>📁 {t('library.browseFolders')}</button>
+      <button class="chip" onclick={choosePhotosToDelete}>🗑 {t('library.choosePhotosToDelete')}</button>
       <button class="chip" class:active={unknownDate} onclick={() => { unknownDate = !unknownDate; year = null; month = null; day = null; datePickerOpen = false; }}>{t('common.unknownDate')} <span class="count">{overview.unknown_date_count}</span></button>
       <select class="select" style="width:auto; min-width:160px" aria-label={t('library.filterDriveAria')} bind:value={volumeId}>
         <option value={null}>{t('library.allDrives')}</option>

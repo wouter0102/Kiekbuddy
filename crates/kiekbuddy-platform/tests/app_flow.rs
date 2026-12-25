@@ -1509,3 +1509,115 @@ fn the_viewer_window_contains_the_chosen_photo() {
         assert!(window.contains(&id));
     }
 }
+
+// --- Deleting unwanted photos -----------------------------------------------
+
+#[test]
+fn deleting_goes_to_the_bin_and_can_be_undone() {
+    let mut env = build_env();
+    env.svc.scan_volume("fake:A").unwrap();
+    let report = env
+        .svc
+        .delete_files("fake:A", &[ON_A.into()], false)
+        .unwrap();
+    assert_eq!(report.removed, vec![ON_A.to_string()]);
+    assert!(!env.drive_a.join(ON_A).exists());
+    assert_eq!(env.svc.store.count_photos().unwrap(), 0);
+
+    let back = env.svc.restore_deleted("fake:A", &[ON_A.into()]).unwrap();
+    assert_eq!(back, vec![ON_A.to_string()]);
+    assert!(env.drive_a.join(ON_A).is_file());
+    assert_eq!(env.svc.store.count_photos().unwrap(), 1);
+}
+
+#[test]
+fn nothing_is_deleted_for_good_unless_that_was_the_question() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut env = build_env();
+    let file = env.card_dir.join(DUP);
+
+    // There is a bin, so "for good" is refused.
+    assert!(env
+        .svc
+        .delete_files("fake:card", &[DUP.into()], true)
+        .is_err());
+    // The bin disappeared after the user was asked: refused too.
+    env.fake.trash.no_bin.store(true, SeqCst);
+    assert!(env
+        .svc
+        .delete_files("fake:card", &[DUP.into()], false)
+        .is_err());
+    assert!(file.is_file());
+    assert!(!env.svc.delete_overview("fake:card").unwrap().has_bin);
+
+    let report = env
+        .svc
+        .delete_files("fake:card", &[DUP.into()], true)
+        .unwrap();
+    assert_eq!(report.removed.len(), 1);
+    assert!(!file.exists());
+}
+
+#[test]
+fn only_photos_on_the_chosen_drive_can_be_deleted() {
+    let mut env = build_env();
+    fs::write(env.card_dir.join("notes.txt"), "keep").unwrap();
+    let report = env
+        .svc
+        .delete_files(
+            "fake:card",
+            &["notes.txt".into(), "../drive_a/x.jpg".into(), "DCIM".into()],
+            false,
+        )
+        .unwrap();
+    assert!(report.removed.is_empty());
+    assert_eq!(report.kept.len(), 3);
+    assert!(env.card_dir.join("notes.txt").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_never_followed_when_deleting() {
+    let mut env = build_env();
+    std::os::unix::fs::symlink(&env.drive_a, env.card_dir.join("outside")).unwrap();
+    std::os::unix::fs::symlink(env.drive_a.join(ON_A), env.card_dir.join("link.JPG")).unwrap();
+    let report = env
+        .svc
+        .delete_files(
+            "fake:card",
+            &[format!("outside/{ON_A}"), "link.JPG".into()],
+            false,
+        )
+        .unwrap();
+    assert!(report.removed.is_empty());
+    assert!(env.drive_a.join(ON_A).is_file());
+}
+
+#[test]
+fn the_overview_says_which_photos_are_saved_elsewhere() {
+    let mut env = build_env();
+    env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!(
+        env.svc.delete_overview("fake:card").unwrap().saved,
+        vec![DUP.to_string()]
+    );
+}
+
+/// Uses the real system Trash, so it only runs when asked for.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn system_trash_moves_and_restores() {
+    use kiekbuddy_core::platform::Trash;
+    let dir = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+    let file = fs::canonicalize(dir.path())
+        .unwrap()
+        .join("kiekbuddy-test.jpg");
+    fs::write(&file, b"test").unwrap();
+    let trash = kiekbuddy_platform::trash::SystemTrash;
+    assert!(trash.has_bin(dir.path()));
+    trash.move_to_bin(&file).unwrap();
+    assert!(!file.exists());
+    assert_eq!(trash.restore(&[file.clone()]).unwrap(), vec![file.clone()]);
+    assert_eq!(fs::read(&file).unwrap(), b"test");
+}

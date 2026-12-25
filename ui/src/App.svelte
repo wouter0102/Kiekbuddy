@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
   import { getBackend, isTauri } from './lib/api';
-  import type { Backend, LibraryItem, LibraryOverview, PhotoFilter, Settings, UnfinishedJob, UpdateInfo } from './lib/types';
+  import type { Backend, LibraryItem, LibraryOverview, DeleteRequest, PhotoFilter, Settings, UnfinishedJob, UpdateInfo } from './lib/types';
   import Library from './lib/components/Library.svelte';
   import Start from './lib/components/Start.svelte';
   import Cleanup from './lib/components/Cleanup.svelte';
   import Viewer from './lib/components/Viewer.svelte';
+  import DeleteFlow from './lib/components/DeleteFlow.svelte';
   import IngestWizard from './lib/components/IngestWizard.svelte';
   import Drives from './lib/components/Drives.svelte';
   import Help from './lib/components/Help.svelte';
@@ -34,6 +35,8 @@
   let unfinished = $state<UnfinishedJob | null>(null);
   let resumeJob = $state<UnfinishedJob | null>(null);
   let dataVersion = $state(0);
+  let deletion = $state<{ id: number; request: DeleteRequest } | null>(null);
+  let deletionCount = 0;
   let knownCards = $state<Set<string>>(new Set());
   let firstPoll = true;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -201,8 +204,11 @@
     window.scrollTo({ top: 0 });
   }
 
-  function openCleanup(volumeId: string | null = null) {
+  let cleanupAction = $state<'remove' | 'unwanted'>('remove');
+
+  function openCleanup(volumeId: string | null = null, action: 'remove' | 'unwanted' = 'remove') {
     cleanupVolumeId = volumeId;
+    cleanupAction = action;
     go('cleanup');
   }
 
@@ -226,6 +232,41 @@
         (overview?.volumes ?? []).filter((v) => v.looks_like_card && v.online).map((v) => v.volume.id)
       );
       firstPoll = false;
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    }
+  }
+
+  function askDelete(request: DeleteRequest) {
+    deletion = { id: ++deletionCount, request };
+  }
+
+  /** Delete the photo that is open in the viewer. */
+  async function deleteFromViewer(item: LibraryItem) {
+    if (!backend) return;
+    const { volume_id, rel_path, filename, taken_local, size_bytes, ext, id } = item.photo;
+    try {
+      const overview = await backend.delete_overview(volume_id);
+      const at = viewer?.items.findIndex((i) => i.photo.id === id) ?? 0;
+      askDelete({
+        volumeId: volume_id,
+        items: [{ photo_id: id, rel_path, filename, taken_local, size_bytes, ext }],
+        hasBin: overview.has_bin,
+        saved: new Set(overview.saved),
+        onRemoved: (rels) => {
+          if (rels.length === 0) return;
+          dataVersion++;
+          if (viewer) viewer.items = viewer.items.filter((i) => i.photo.id !== id);
+          if (viewer && viewer.items.length === 0) viewer = null;
+          void refreshAll();
+        },
+        onRestored: (rels) => {
+          if (rels.length === 0) return;
+          dataVersion++;
+          if (viewer) viewer.items = [...viewer.items.slice(0, at), item, ...viewer.items.slice(at)];
+          void refreshAll();
+        },
+      });
     } catch (e) {
       toast(errorMessage(e), 'err');
     }
@@ -344,11 +385,12 @@
           {dataVersion}
           onOpenViewer={openViewer}
           onOpenWizard={openWizard}
+          onDeletePhotos={(volumeId) => openCleanup(volumeId, 'unwanted')}
         />
       {:else if route === 'drives'}
         <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} onOpenCleanup={openCleanup} />
       {:else if route === 'cleanup' && backend}
-        <Cleanup {backend} volumes={overview?.volumes ?? []} initialVolumeId={cleanupVolumeId} onBack={() => go('start')} />
+        <Cleanup {backend} onDelete={askDelete} volumes={overview?.volumes ?? []} initialVolumeId={cleanupVolumeId} initialAction={cleanupAction} onBack={() => go('start')} />
       {:else if route === 'help'}
         <Help {backend} {settings} />
       {:else if route === 'settings'}
@@ -383,7 +425,14 @@
       contextLabel={viewer.contextLabel}
       {settings}
       onClose={() => (viewer = null)}
+      onDelete={deleteFromViewer}
     />
+  {/if}
+
+  {#if deletion}
+    {#key deletion.id}
+      <DeleteFlow {backend} request={deletion.request} onClose={() => { deletion = null; dataVersion++; void refreshAll(); }} />
+    {/key}
   {/if}
 
   <div class="toasts" aria-live="polite" aria-atomic="false">

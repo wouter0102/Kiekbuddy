@@ -59,6 +59,16 @@ pub trait Ejector: Send + Sync {
     fn eject(&self, volume_id: &str) -> CoreResult<()>;
 }
 
+/// The computer's Trash / Recycle Bin.
+pub trait Trash: Send + Sync {
+    /// Whether files on the drive mounted at `root` can go to a bin.
+    fn has_bin(&self, root: &Path) -> bool;
+    /// Move a file to the bin. Must never delete it for good instead.
+    fn move_to_bin(&self, path: &Path) -> CoreResult<()>;
+    /// Put files back where they were; returns the ones that came back.
+    fn restore(&self, paths: &[PathBuf]) -> CoreResult<Vec<PathBuf>>;
+}
+
 /// Produces a JPEG thumbnail of at most `max_px` on the longest side.
 pub trait Thumbnailer: Send + Sync {
     fn thumbnail_jpeg(&self, src: &Path, max_px: u32) -> CoreResult<Vec<u8>>;
@@ -102,4 +112,5 @@ pub struct PlatformHandles {
     pub ejector: Arc<dyn Ejector>,
     pub thumbnails: Arc<dyn Thumbnailer>,
     pub clock: Arc<dyn Clock>,
+    pub trash: Arc<dyn Trash>,
 }

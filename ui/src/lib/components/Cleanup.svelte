@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { enterDialog, trapTabKey } from '../a11y';
-  import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DuplicateGroup, PhotoFilter } from '../types';
+  import Unwanted from './Unwanted.svelte';
+  import PhotoPreview from './PhotoPreview.svelte';
+  import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DeleteRequest, DuplicateGroup, PhotoFilter } from '../types';
   import CardThumb from './CardThumb.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
   import AppIcon from './AppIcon.svelte';
@@ -11,18 +12,24 @@
     backend,
     volumes = [],
     initialVolumeId = null,
+    initialAction = 'remove',
     onBack,
+    onDelete,
   }: {
     backend: Backend;
     volumes?: ConnectedVolume[];
     initialVolumeId?: string | null;
+    /** `unwanted` with a drive goes straight to choosing photos. */
+    initialAction?: 'remove' | 'unwanted';
     onBack: () => void;
+    onDelete: (request: DeleteRequest) => void;
   } = $props();
 
-  type Step = 'hub' | 'select' | 'review' | 'working' | 'done' | 'duplicates' | 'folder';
-  let step = $state<Step>('hub');
+  type Step = 'hub' | 'select' | 'review' | 'working' | 'done' | 'duplicates' | 'folder' | 'unwanted';
+  let step = $state<Step>(initialAction === 'unwanted' && initialVolumeId ? 'unwanted' : 'hub');
   let volumeId = $state<string | null>(initialVolumeId);
-  let driveAction = $state<'remove' | 'duplicates'>('remove');
+  let driveAction = $state<'remove' | 'unwanted' | 'duplicates'>(initialAction);
+  let unwantedVolume = $state<string | null>(initialAction === 'unwanted' ? initialVolumeId : null);
   let photos = $state<CleanupPhoto[]>([]);
   let loading = $state(false);
   let error = $state<string | null>(null);
@@ -41,9 +48,6 @@
   let folderCopy = $state<string | null>(null);
   let dupInfo = $state<string | null>(null);
   let previewPhoto = $state<CleanupPhoto | null>(null);
-  let previewSrc = $state<string | null>(null);
-  let previewLoading = $state(false);
-  let previewError = $state<string | null>(null);
   let workLabel = $state('');
   let loadedVolumeId = $state<string | null>(null);
   let loadedDupVolumeId = $state<string | null>(null);
@@ -144,8 +148,15 @@
   }
   async function onHubContinue() {
     if (!volumeId) return;
-    if (isCard || driveAction === 'remove') await startSelect(volumeId, 'remove');
-    else await startSelect(volumeId, 'duplicates');
+    if (driveAction === 'unwanted') {
+      unwantedVolume = volumeId;
+      step = 'unwanted';
+    } else await startSelect(volumeId, driveAction);
+  }
+  /** Files changed: the other lists must look again. */
+  function forgetLists() {
+    loadedVolumeId = null;
+    loadedDupVolumeId = null;
   }
   function toggle(rel: string) {
     const next = new Set(selected);
@@ -203,8 +214,8 @@
       step = 'review';
       return;
     } finally {
-      loadedVolumeId = null;
-      loadedDupVolumeId = null;
+      forgetLists();
+      unwantedVolume = null;
     }
     step = 'done';
   }
@@ -225,32 +236,9 @@
       error = errorMessage(e);
     }
   }
-  async function openPreview(p: CleanupPhoto) {
+  function openPreview(p: CleanupPhoto) {
     previewPhoto = p;
-    previewSrc = null;
-    previewError = null;
-    previewLoading = true;
-    try {
-      previewSrc = p.photo_id != null
-        ? await backend.photo_image(p.photo_id, 'preview')
-        : await backend.card_photo(volumeId ?? '', p.rel_path);
-    } catch (e) {
-      previewError = errorMessage(e);
-    } finally {
-      previewLoading = false;
-    }
   }
-  /** Move focus into the preview, keep it there and give it back afterwards. */
-  function previewDialog(node: HTMLElement) {
-    const restore = enterDialog(node);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); closePreview(); }
-      else if (e.key === 'Tab') trapTabKey(e, node);
-    };
-    node.addEventListener('keydown', onKey);
-    return { destroy() { node.removeEventListener('keydown', onKey); restore?.(); } };
-  }
-  function closePreview() { previewPhoto = null; previewSrc = null; previewError = null; previewLoading = false; }
   function openFolder(groupHash: string, rel: string) {
     folderGroup = groupHash;
     folderCopy = rel;
@@ -258,11 +246,6 @@
   }
   const folderGroupObj = $derived(dupGroups.find((g) => g.hash === folderGroup) ?? null);
   const folderDir = $derived(folderGroupObj && folderCopy ? folderCopy.split('/').slice(0, -1).join('/') : '');
-  $effect(() => {
-    if (volumeId && step === 'hub' && initialVolumeId) {
-      // keep hub with preselected drive; no automatic action
-    }
-  });
 </script>
 
 <div class="screen cleanup-screen">
@@ -294,21 +277,18 @@
         {/each}
       </div>
       {#if online.length === 0}<div class="callout warn">{t('cleanup.noDrives')}</div>{/if}
-      {#if volume && !isCard}
+      {#if volume}
         <h3 style="margin-top: 26px">{t('cleanup.chooseAction')}</h3>
-        <div class="cleanup-grid2">
-          <button type="button" class="cleanup-card" class:selected={driveAction === 'remove'} onclick={() => (driveAction = 'remove')}>
-            {#if driveAction === 'remove'}<span class="cleanup-check" aria-hidden="true">✓</span>{/if}
-            <span class="cleanup-icon" aria-hidden="true">☑</span>
-            <span class="grow"><strong>{t('cleanup.actionRemove')}</strong><span class="small muted">{t('cleanup.actionRemoveSub')}</span></span>
-          </button>
-          <button type="button" class="cleanup-card" class:selected={driveAction === 'duplicates'} onclick={() => (driveAction = 'duplicates')}>
-            {#if driveAction === 'duplicates'}<span class="cleanup-check" aria-hidden="true">✓</span>{/if}
-            <span class="cleanup-icon" aria-hidden="true">⧉</span>
-            <span class="grow"><strong>{t('cleanup.actionDup')}</strong><span class="small muted">{t('cleanup.actionDupSub')}</span></span>
-          </button>
+        <div class="stack">
+          {#each [['remove', '☑', t('cleanup.actionRemove'), t('cleanup.actionRemoveSub')], ['unwanted', '🗑', t('cleanup.actionUnwanted'), t('cleanup.actionUnwantedSub')], ['duplicates', '⧉', t('cleanup.actionDup'), t('cleanup.actionDupSub')]] as [key, icon, name, sub] (key)}
+            <button type="button" class="cleanup-card" class:selected={driveAction === key} aria-pressed={driveAction === key} onclick={() => (driveAction = key as typeof driveAction)}>
+              {#if driveAction === key}<span class="cleanup-check" aria-hidden="true">✓</span>{/if}
+              <span class="cleanup-icon" aria-hidden="true">{icon}</span>
+              <span class="grow"><strong>{name}</strong><span class="small muted">{sub}</span></span>
+            </button>
+          {/each}
         </div>
-        {#if driveAction === 'remove'}<div class="callout warn" style="margin-top: 14px">{t('cleanup.libraryDriveWarn')}</div>{/if}
+        {#if driveAction === 'remove' && !isCard}<div class="callout warn" style="margin-top: 14px">{t('cleanup.libraryDriveWarn')}</div>{/if}
       {/if}
       <div class="callout info" style="margin-top: 18px">{t('cleanup.hubSafety')}</div>
       <div class="row wrap" style="margin-top: 20px">
@@ -496,27 +476,17 @@
         <p class="small muted" style="margin: 12px 0 0">{t('cleanup.folderOtherFiles')}</p>
       </div>
     {/if}
+    {#if unwantedVolume}
+      {#key unwantedVolume}
+        <div hidden={step !== 'unwanted'}>
+          <Unwanted {backend} volumeId={unwantedVolume} {onDelete} onChanged={forgetLists} onBack={() => (step = 'hub')} />
+        </div>
+      {/key}
+    {/if}
   </main>
   {#if previewPhoto}
-    <div class="cleanup-preview-overlay" use:previewDialog tabindex="-1" role="dialog" aria-modal="true" aria-label="{t('cleanup.previewAria')} {previewPhoto.filename}" onclick={(e) => { if (e.target === e.currentTarget) closePreview(); }}>
-      <div class="cleanup-preview-box">
-        <div class="row between wrap" style="margin-bottom: 10px">
-          <strong style="font-size: 18px">{previewPhoto.filename}</strong>
-          <button type="button" class="btn btn-secondary btn-sm" onclick={closePreview} aria-label={t('common.close')}>× {t('common.close')}</button>
-        </div>
-        {#if previewLoading}<div class="center" style="padding: 60px"><span class="spinner"></span></div>
-        {:else if previewError}<div class="callout err">{previewError}</div>
-        {:else if previewSrc}<img src={previewSrc} alt={previewPhoto.filename} style="max-width: 100%; max-height: 68vh; border-radius: 12px; display: block; margin: 0 auto" />
-        {/if}
-        <div class="row wrap" style="margin-top: 12px; align-items: center">
-          <span class="small muted">{previewPhoto.taken_local?.slice(0, 10) ?? t('common.unknownDate')} · {Math.round(previewPhoto.size_bytes / 1024 / 10) / 100} MB</span>
-          <span class="grow"></span>
-          <button type="button" class="btn {selected.has(previewPhoto.rel_path) ? 'btn-danger' : 'btn-primary'}" onclick={() => toggle(previewPhoto!.rel_path)}>
-            {selected.has(previewPhoto.rel_path) ? t('cleanup.previewUnselect') : t('cleanup.previewSelect')}
-          </button>
-        </div>
-      </div>
-    </div>
+    {@const p = previewPhoto}
+    <PhotoPreview {backend} volumeId={volumeId ?? ''} photo={p} chosen={selected.has(p.rel_path)} chooseLabel={t('cleanup.previewSelect')} unchooseLabel={t('cleanup.previewUnselect')} onToggle={() => toggle(p.rel_path)} onClose={() => (previewPhoto = null)} />
   {/if}
 </div>
 
@@ -555,7 +525,5 @@
   .cleanup-dup-thumb { width: 64px; height: 64px; border-radius: 12px; overflow: hidden; border: 2px solid var(--primary); flex: 0 0 auto; display: inline-block; }
   .cleanup-folder-thumb { width: 64px; height: 64px; border-radius: 12px; overflow: hidden; border: 2px solid var(--border); flex: 0 0 auto; }
   .cleanup-dup-thumb :global(.thumb), .cleanup-folder-thumb :global(.thumb) { width: 100%; height: 100%; }
-  .cleanup-preview-overlay { position: fixed; inset: 0; z-index: 120; background: rgba(19,23,26,.82); display: grid; place-items: center; padding: 24px; }
-  .cleanup-preview-box { width: min(980px, 94vw); max-height: 92vh; overflow: auto; background: var(--surface); color: var(--ink); border-radius: 20px; padding: 20px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
   @media (max-width: 800px) { .cleanup-grid2 { grid-template-columns: 1fr; } }
 </style>

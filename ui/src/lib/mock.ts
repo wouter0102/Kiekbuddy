@@ -684,6 +684,16 @@ export function createMockBackend(): Backend {
       jobs.unshift(view);
       return { ...job };
     },
+    async delete_overview(volume_id) {
+      const card = (cardPhotos.get(volume_id) ?? []).length > 0;
+      return { has_bin: !card, saved: (cardPhotos.get(volume_id) ?? []).filter((_, i) => i % 3 === 0).map((p) => p.rel_path) };
+    },
+    async delete_files(_volume_id, rel_paths) {
+      return { removed: rel_paths, kept: [] };
+    },
+    async restore_deleted(_volume_id, rel_paths) {
+      return rel_paths;
+    },
     async unfinished_job() {
       return null;
     },
