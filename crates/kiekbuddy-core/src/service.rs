@@ -724,7 +724,7 @@ impl AppService {
             .join("System32")
             .join("kernel32.dll")
             .exists();
-        let skip_any = ["$recycle.bin", "system volume information"];
+        let skip_any = ["system volume information"];
         let skip_top_system = [
             "windows",
             "program files",
@@ -752,6 +752,7 @@ impl AppService {
             let name = entry.file_name().to_string_lossy().to_string();
             let lower = name.to_ascii_lowercase();
             if skip_any.contains(&lower.as_str())
+                || pathing::is_bin_dir(&lower)
                 || (is_system && skip_top_system.contains(&lower.as_str()))
             {
                 continue;
@@ -765,7 +766,7 @@ impl AppService {
                         return true;
                     }
                     let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-                    !skip_any.contains(&n.as_str())
+                    !skip_any.contains(&n.as_str()) && !pathing::is_bin_dir(&n)
                 })
                 .flatten()
             {
@@ -932,7 +933,7 @@ impl AppService {
             .join("System32")
             .join("kernel32.dll")
             .exists();
-        let skip_any = ["$recycle.bin", "system volume information"];
+        let skip_any = ["system volume information"];
         let skip_top_system = [
             "windows",
             "program files",
@@ -961,6 +962,7 @@ impl AppService {
             let name = entry.file_name().to_string_lossy().to_string();
             let lower = name.to_ascii_lowercase();
             if skip_any.contains(&lower.as_str())
+                || pathing::is_bin_dir(&lower)
                 || (at_root && is_system && skip_top_system.contains(&lower.as_str()))
             {
                 continue;
@@ -975,7 +977,10 @@ impl AppService {
                     sub.flatten().any(|e| {
                         let Ok(t) = e.file_type() else { return false };
                         let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-                        t.is_dir() && !t.is_symlink() && !skip_any.contains(&n.as_str())
+                        t.is_dir()
+                            && !t.is_symlink()
+                            && !skip_any.contains(&n.as_str())
+                            && !pathing::is_bin_dir(&n)
                     })
                 })
                 .unwrap_or(false);
@@ -1399,7 +1404,7 @@ impl AppService {
                     return true;
                 }
                 let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-                name != "$recycle.bin" && name != "system volume information"
+                name != "system volume information" && !pathing::is_bin_dir(&name)
             })
         {
             let entry = match entry {
@@ -2090,6 +2095,7 @@ impl AppService {
         if !indexed.is_empty() {
             return Ok(indexed
                 .into_iter()
+                .filter(|p| !pathing::is_in_bin(&p.rel_path))
                 .map(|p| CleanupPhoto {
                     photo_id: Some(p.id),
                     rel_path: p.rel_path,
@@ -2154,8 +2160,14 @@ impl AppService {
             else {
                 return false;
             };
+            // A link may lead into a bin, so look at where the file really is.
+            let thrown_away = pathing::is_in_bin(rel)
+                || std::fs::canonicalize(&copy)
+                    .map(|p| pathing::is_in_bin(&p.to_string_lossy()))
+                    .unwrap_or(true);
             // The same drive can be visible twice (nested mounts, links).
-            matches!(same_file::is_same_file(&abs, &copy), Ok(false))
+            !thrown_away
+                && matches!(same_file::is_same_file(&abs, &copy), Ok(false))
                 && hashing::full_hash_file(&copy).is_ok_and(|h| h == hash)
         });
         if saved {
@@ -2234,6 +2246,7 @@ impl AppService {
             if !indexed.is_empty() {
                 indexed
                     .into_iter()
+                    .filter(|p| !pathing::is_in_bin(&p.rel_path))
                     .map(|p| {
                         (
                             p.rel_path,

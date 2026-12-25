@@ -23,6 +23,26 @@ pub fn normalize_rel(rel: &str) -> String {
         .join("/")
 }
 
+/// Whether a folder name belongs to a recycle bin (Windows, Linux or macOS).
+pub fn is_bin_dir(name: &str) -> bool {
+    let name = name.to_lowercase();
+    matches!(
+        name.as_str(),
+        "$recycle.bin" | "recycler" | ".trash" | ".trashes"
+    ) || name.starts_with(".trash-")
+}
+
+/// Whether a file path lies inside a recycle bin. A thrown-away file must never
+/// count as a photo or as a saved copy. The file name itself is not judged.
+pub fn is_in_bin(path: &str) -> bool {
+    let normalized = normalize_rel(path).to_lowercase();
+    let parts: Vec<&str> = normalized.split('/').collect();
+    let folders = &parts[..parts.len().saturating_sub(1)];
+    folders.iter().any(|p| is_bin_dir(p))
+        // The home folder's bin: ~/.local/share/Trash
+        || folders.windows(3).any(|w| w == [".local", "share", "trash"])
+}
+
 /// Case-insensitive key for a relative path (Windows semantics on every OS).
 pub fn rel_path_key(rel: &str) -> String {
     normalize_rel(rel).to_lowercase()

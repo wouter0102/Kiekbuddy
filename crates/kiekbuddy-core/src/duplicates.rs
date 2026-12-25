@@ -48,6 +48,9 @@ pub fn find_existing_duplicate(
         None => hashing::full_hash_file(incoming_full_path)?,
     };
     for cand in candidates {
+        if pathing::is_in_bin(&cand.rel_path) {
+            continue;
+        }
         let cand_hash = match volume_roots.get(&cand.volume_id) {
             // Drive connected: the file must still be there with this content,
             // otherwise skipping the incoming file would lose it.

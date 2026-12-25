@@ -21,7 +21,7 @@ use crate::hashing;
 use crate::pathing;
 use crate::{CoreError, CoreResult};
 
-const SKIP_ANY: &[&str] = &["$recycle.bin", "system volume information"];
+const SKIP_ANY: &[&str] = &["system volume information"];
 const SKIP_ON_SYSTEM_VOLUME: &[&str] = &[
     "windows",
     "program files",
@@ -58,7 +58,16 @@ fn is_skipped_dir(entry: &DirEntry, is_system: bool) -> bool {
         return false;
     }
     let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-    if SKIP_ANY.contains(&name.as_str()) {
+    // ~/.local/share/Trash
+    if name == "trash"
+        && entry
+            .path()
+            .parent()
+            .is_some_and(|p| p.ends_with(".local/share"))
+    {
+        return true;
+    }
+    if SKIP_ANY.contains(&name.as_str()) || pathing::is_bin_dir(&name) {
         return true;
     }
     if is_system && entry.depth() == 1 && SKIP_ON_SYSTEM_VOLUME.contains(&name.as_str()) {

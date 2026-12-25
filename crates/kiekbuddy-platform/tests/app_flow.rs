@@ -1334,3 +1334,39 @@ fn unreadable_folders_on_a_card_are_reported() {
         assert_eq!(scan.unreadable, vec!["DCIM/extra".to_string()]);
     }
 }
+
+#[test]
+fn a_thrown_away_file_never_counts_as_a_saved_copy() {
+    let mut env = build_env();
+    let binned = env.drive_a.join(".Trash-1000/files/IMG_2024_DUP.JPG");
+    fs::create_dir_all(binned.parent().unwrap()).unwrap();
+    fs::rename(env.drive_a.join(ON_A), &binned).unwrap();
+
+    // Not read into the library.
+    env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!(env.svc.store.count_photos().unwrap(), 0);
+
+    // An entry left in the index by an older version is not trusted either.
+    let hash = kiekbuddy_core::hashing::full_hash_file(&binned).unwrap();
+    let id = env
+        .svc
+        .store
+        .upsert_indexed_photo(
+            "fake:A",
+            ".Trash-1000/files/IMG_2024_DUP.JPG",
+            "IMG_2024_DUP.JPG",
+            "jpg",
+            fs::metadata(&binned).unwrap().len(),
+            1,
+            None,
+            "none",
+            Some("x"),
+            None,
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+    env.svc.store.set_photo_content_hash(id, &hash).unwrap();
+    let report = env.svc.cleanup_remove("fake:card", &[DUP.into()]).unwrap();
+    assert!(report.removed.is_empty());
+    assert!(env.card_dir.join(DUP).is_file());
+}
