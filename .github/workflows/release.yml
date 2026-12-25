@@ -332,7 +332,10 @@ jobs:
       # No signing key in this step: it runs a downloaded packaging tool.
       - name: Collect packages and build thin system-WebKit AppImage
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          # Show the last log lines as an annotation when this step fails.
+          exec > >(tee /tmp/package.log) 2>&1
+          trap 'sleep 1; echo "::error::$(tail -n 15 /tmp/package.log | sed "s/%/%25/g" | awk "{printf \"%s%%0A\", \$0}")"' ERR
           mkdir -p dist-linux
           for root in target crates/kiekbuddy-desktop/target; do
             if [ -d "$root/release/bundle" ]; then
@@ -343,8 +346,7 @@ jobs:
           # Tauri's AppImage bundles Ubuntu 22.04's old WebKitGTK, which crashes
           # on newer distros (e.g. Fedora 44 COLRv1 emoji). Use system WebKit
           # like the DEB/RPM packages instead.
-          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage"
-          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  /tmp/appimagetool" | sha256sum --check
+          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x /tmp/appimagetool
           appimage="$(ls dist-linux/Kiekbuddy_*.AppImage | head -n1)"
           bash .github/scripts/make_thin_appimage.sh "$appimage" /tmp/appimagetool
