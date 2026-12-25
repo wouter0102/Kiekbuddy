@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { enterDialog, trapTabKey } from '../a11y';
   import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DuplicateGroup, PhotoFilter } from '../types';
   import CardThumb from './CardThumb.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
@@ -239,6 +240,16 @@
       previewLoading = false;
     }
   }
+  /** Move focus into the preview, keep it there and give it back afterwards. */
+  function previewDialog(node: HTMLElement) {
+    const restore = enterDialog(node);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); closePreview(); }
+      else if (e.key === 'Tab') trapTabKey(e, node);
+    };
+    node.addEventListener('keydown', onKey);
+    return { destroy() { node.removeEventListener('keydown', onKey); restore?.(); } };
+  }
   function closePreview() { previewPhoto = null; previewSrc = null; previewError = null; previewLoading = false; }
   function openFolder(groupHash: string, rel: string) {
     folderGroup = groupHash;
@@ -337,7 +348,9 @@
             {visible.length > 0 && visible.every((p) => selected.has(p.rel_path)) ? t('cleanup.unselectShown') : t('cleanup.selectShown')}
           </button>
         </div>
-        {#if photos.length === 0}
+        {#if photos.length === 0 && error}
+          <div class="empty"><button type="button" class="btn btn-primary" onclick={loadPhotos}>{t('common.retry')}</button></div>
+        {:else if photos.length === 0}
           <div class="empty"><h3>{t('cleanup.empty')}</h3></div>
         {:else if visible.length === 0}
           <div class="empty"><h3>{t('cleanup.emptyFilter')}</h3><button type="button" class="btn btn-secondary" onclick={() => { search = ''; filterDate = ''; showOnly = 'all'; }}>{t('cleanup.clearFilters')}</button></div>
@@ -418,9 +431,11 @@
     {:else if step === 'duplicates'}
       <button type="button" class="back-link" onclick={() => (step = 'hub')}>← {t('cleanup.back')}</button>
       <div class="start-kicker">{t('cleanup.dupKicker')}</div>
-      <h1>{loading ? t('cleanup.scanningDup') : dupGroups.length === 0 ? t('cleanup.noDup') : t('cleanup.dupFound', { n: dupGroups.reduce((s, g) => s + g.copies.length - 1, 0) })}</h1>
+      <h1>{loading ? t('cleanup.scanningDup') : error && dupGroups.length === 0 ? t('cleanup.dupFailed') : dupGroups.length === 0 ? t('cleanup.noDup') : t('cleanup.dupFound', { n: dupGroups.reduce((s, g) => s + g.copies.length - 1, 0) })}</h1>
       {#if dupInfo}<div class="callout info" style="margin-bottom: 12px">{dupInfo}</div>{/if}
       {#if loading}<div class="empty"><span class="spinner"></span></div>
+      {:else if error && dupGroups.length === 0}
+        <div class="empty"><button type="button" class="btn btn-primary" onclick={loadDuplicates}>{t('common.retry')}</button></div>
       {:else if dupGroups.length > 0}
         <p class="muted">{t('cleanup.dupIntro')}</p>
         <div class="stack" style="margin-top: 18px">
@@ -483,7 +498,7 @@
     {/if}
   </main>
   {#if previewPhoto}
-    <div class="cleanup-preview-overlay" role="dialog" aria-modal="true" aria-label="{t('cleanup.previewAria')} {previewPhoto.filename}" onclick={(e) => { if (e.target === e.currentTarget) closePreview(); }}>
+    <div class="cleanup-preview-overlay" use:previewDialog tabindex="-1" role="dialog" aria-modal="true" aria-label="{t('cleanup.previewAria')} {previewPhoto.filename}" onclick={(e) => { if (e.target === e.currentTarget) closePreview(); }}>
       <div class="cleanup-preview-box">
         <div class="row between wrap" style="margin-bottom: 10px">
           <strong style="font-size: 18px">{previewPhoto.filename}</strong>

@@ -11,11 +11,13 @@
   let {
     backend,
     overview,
+    dataVersion = 0,
     onOpenViewer,
     onOpenWizard,
   }: {
     backend: Backend;
     overview: LibraryOverview | null;
+    dataVersion?: number;
     onOpenViewer: (photoId: number, filter: PhotoFilter, contextLabel: string) => void;
     /** `null` = let the wizard ask which connected drive/card to use. */
     onOpenWizard: (volumeId: string | null) => void;
@@ -291,7 +293,7 @@
   // typing). Further pages load automatically as the user scrolls.
   $effect(() => {
     const f = buildFilter();
-    const key = JSON.stringify(f);
+    const key = JSON.stringify([f, dataVersion]);
     if (key === lastFilterKey) return;
     lastFilterKey = key;
     filterSeq++;

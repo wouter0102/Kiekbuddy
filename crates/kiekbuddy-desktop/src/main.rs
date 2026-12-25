@@ -133,9 +133,14 @@ async fn viewer_context(
     state: State<'_, Shared>,
     filter: PhotoFilter,
     limit: Option<i64>,
+    around: Option<i64>,
 ) -> Result<Vec<i64>, WireError> {
     run_blocking(&state, move |s| {
-        s.viewer_context(&filter, limit.unwrap_or(2000))
+        let limit = limit.unwrap_or(2000);
+        match around {
+            Some(id) => s.viewer_window(&filter, id, limit.max(1) as usize),
+            None => s.viewer_context(&filter, limit),
+        }
     })
     .await
 }

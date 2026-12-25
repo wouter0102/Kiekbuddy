@@ -1484,3 +1484,28 @@ fn card_images_cannot_read_other_files() {
         .card_thumbnail_bytes("fake:card", "secret.txt", 320)
         .is_err());
 }
+
+#[test]
+fn the_viewer_window_contains_the_chosen_photo() {
+    let mut env = build_env();
+    for i in 0..6 {
+        fs::copy(
+            env.drive_a.join(ON_A),
+            env.drive_a.join(format!("copy{i}.JPG")),
+        )
+        .unwrap();
+    }
+    env.svc.scan_volume("fake:A").unwrap();
+    let all = env
+        .svc
+        .viewer_context(&PhotoFilter::default(), 100)
+        .unwrap();
+    for id in [all[0], all[3], all[6]] {
+        let window = env
+            .svc
+            .viewer_window(&PhotoFilter::default(), id, 3)
+            .unwrap();
+        assert_eq!(window.len(), 3);
+        assert!(window.contains(&id));
+    }
+}

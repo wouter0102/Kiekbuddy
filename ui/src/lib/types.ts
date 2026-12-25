@@ -410,7 +410,7 @@ export interface Backend {
   refresh_volumes(): Promise<ConnectedVolume[]>;
   library(filter: PhotoFilter): Promise<LibraryItem[]>;
   library_by_ids(ids: number[]): Promise<LibraryItem[]>;
-  viewer_context(filter: PhotoFilter, limit?: number): Promise<number[]>;
+  viewer_context(filter: PhotoFilter, limit?: number, around?: number): Promise<number[]>;
   folder_drives(): Promise<FolderDrive[]>;
   folder_listing(volume_id: string, rel_path?: string | null): Promise<FolderListing>;
   albums(): Promise<Album[]>;

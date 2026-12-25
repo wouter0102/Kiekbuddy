@@ -378,6 +378,8 @@
       trapTabKey(e, dialogEl);
       return;
     }
+    const control = el?.closest('button, a, summary, video');
+    if (control && (e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter')) return;
     switch (e.key) {
       case 'ArrowRight':
         e.preventDefault();

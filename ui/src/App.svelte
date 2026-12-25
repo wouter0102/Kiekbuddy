@@ -33,6 +33,7 @@
   // An import that stopped before all photos were copied, and the one being finished.
   let unfinished = $state<UnfinishedJob | null>(null);
   let resumeJob = $state<UnfinishedJob | null>(null);
+  let dataVersion = $state(0);
   let knownCards = $state<Set<string>>(new Set());
   let firstPoll = true;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -216,6 +217,7 @@
     wizardVolumeId = null;
     resumeJob = null;
     clearImageCache();
+    dataVersion++;
     try {
       await refreshAll();
       await checkUnfinished();
@@ -234,7 +236,7 @@
     try {
       // The whole filtered library is the viewer context (up to 2000 photos),
       // not just the page that is currently loaded in the grid.
-      const ids = await backend.viewer_context(filter, 2000);
+      const ids = await backend.viewer_context(filter, 2000, photoId);
       if (ids.length === 0) return;
       const items = await backend.library_by_ids(ids);
       const startIndex = Math.max(0, ids.indexOf(photoId));
@@ -339,6 +341,7 @@
         <Library
           {backend}
           {overview}
+          {dataVersion}
           onOpenViewer={openViewer}
           onOpenWizard={openWizard}
         />

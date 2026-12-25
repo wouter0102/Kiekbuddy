@@ -143,6 +143,7 @@
   let pauseInfo = $state<RunOutcome | null>(null);
   let failureMessage = $state<string | null>(null);
 
+  let helpOpen = $state(false);
   let undoBusy = $state(false);
   let undoReport = $state<UndoReport | null>(null);
 
@@ -434,11 +435,17 @@
         {/each}
       </div>
       {#if canLeave}
-        <button class="btn btn-ghost btn-sm" onclick={finish}>{t('app.dontKnow')}</button>
+        <button class="btn btn-ghost btn-sm" aria-expanded={helpOpen} onclick={() => (helpOpen = !helpOpen)}>{helpOpen ? t('wizard.helpClose') : t('app.dontKnow')}</button>
       {/if}
     </div>
 
     <div class="wizard-body">
+      {#if helpOpen && canLeave}
+        <div class="callout info" role="status" style="margin-bottom: 14px">
+          <p>{t('wizard.helpSafe')}</p>
+          <p>{settings?.worker_name ? t('wizard.helpAsk', { name: settings.worker_name }) : t('wizard.helpAskSomeone')}</p>
+        </div>
+      {/if}
       {#if step === 'source'}
         <h1>{t('wizard.sourceTitle')}</h1>
         <p class="meta">{t('wizard.sourceSub')}</p>

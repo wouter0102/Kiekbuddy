@@ -1074,6 +1074,23 @@ impl AppService {
         Ok(items.into_iter().map(|i| i.photo.id).collect())
     }
 
+    /// Up to `limit` photo ids of the filtered library with `around` in the
+    /// middle, so the viewer opens the chosen photo however far down it is.
+    pub fn viewer_window(
+        &self,
+        filter: &PhotoFilter,
+        around: i64,
+        limit: usize,
+    ) -> CoreResult<Vec<i64>> {
+        let mut all = filter.clone();
+        all.limit = Some(1_000_000);
+        all.offset = None;
+        let ids: Vec<i64> = self.store.list_photos(&all)?.iter().map(|p| p.id).collect();
+        let at = ids.iter().position(|id| *id == around).unwrap_or(0);
+        let end = (at.saturating_sub(limit / 2) + limit).min(ids.len());
+        Ok(ids[end.saturating_sub(limit)..end].to_vec())
+    }
+
     pub fn overview(&self) -> CoreResult<LibraryOverview> {
         let volumes = self.connected_volumes()?;
         let albums = self.store.list_albums()?;
