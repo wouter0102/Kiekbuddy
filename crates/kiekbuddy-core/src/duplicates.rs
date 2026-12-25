@@ -48,20 +48,18 @@ pub fn find_existing_duplicate(
         None => hashing::full_hash_file(incoming_full_path)?,
     };
     for cand in candidates {
-        let cand_hash = match cand.content_hash.clone() {
-            Some(h) => Some(h),
-            None => {
-                // Compute lazily from the candidate's file when its drive is online.
-                let computed = volume_roots
-                    .get(&cand.volume_id)
-                    .map(|root| pathing::join_rel(root, &cand.rel_path))
-                    .filter(|p| p.is_file())
-                    .and_then(|p| hashing::full_hash_file(p).ok());
+        let cand_hash = match volume_roots.get(&cand.volume_id) {
+            // Drive connected: the file must still be there with this content,
+            // otherwise skipping the incoming file would lose it.
+            Some(root) => {
+                let path = pathing::join_rel(root, &cand.rel_path);
+                let computed = hashing::full_hash_file(&path).ok();
                 if let Some(h) = &computed {
                     let _ = store.set_photo_content_hash(cand.id, h);
                 }
                 computed
             }
+            None => cand.content_hash.clone(),
         };
         if cand_hash.as_deref() == Some(full.as_str()) {
             return Ok(Some(DuplicateMatch { photo: cand }));

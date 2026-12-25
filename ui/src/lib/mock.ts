@@ -647,7 +647,7 @@ export function createMockBackend(): Backend {
       const list = (cardPhotos.get(volume_id) ?? []).map((p) => ({ ...p }));
       const years = list.map((p) => p.taken_year).filter((y): y is number => y != null);
       const scan: CardScan = {
-        volume_id, volume_name: vol.volume.worker_name ?? vol.volume.label, photos: list, videos_skipped: 0,
+        volume_id, volume_name: vol.volume.worker_name ?? vol.volume.label, photos: list, videos_skipped: 0, unreadable: [],
         first_year: years.length ? Math.min(...years) : null, last_year: years.length ? Math.max(...years) : null,
         total_bytes: list.reduce((s, p) => s + p.size_bytes, 0),
       };

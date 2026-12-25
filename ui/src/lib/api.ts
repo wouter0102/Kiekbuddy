@@ -49,7 +49,7 @@ export async function getBackend(): Promise<Backend> {
       cleanup_remove: (volume_id: string, rel_paths: string[]) => call('cleanup_remove', { volume_id, rel_paths }),
       duplicates_scan: (volume_id: string) => call('duplicates_scan', { volume_id }),
       duplicates_remove: (volume_id: string, keep_rel: string, remove_rels: string[]) => call('duplicates_remove', { volume_id, keep_rel, remove_rels }),
-      duplicates_rename: (volume_id: string, rel_path: string, new_name: string) => call('duplicates_rename', { volume_id, rel_path, new_name }),
+      duplicates_rename: (volume_id: string, rel_path: string, new_name: string, group: string[]) => call('duplicates_rename', { volume_id, rel_path, new_name, group }),
       plan_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id: string | null = null, destination_folder: string | null = null) =>
         call('plan_ingest', { volume_id, selected, album_id, destination_volume_id, destination_folder }),
       start_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id: string | null = null, destination_folder: string | null = null) =>

@@ -1159,3 +1159,178 @@ fn browse_folders_lists_nested_directories_and_rejects_traversal() {
         .browse_folders("fake:A", Some("bestaat niet"))
         .is_err());
 }
+
+// --- Removal safety: nothing may delete the last copy of a photo ------------
+
+const DUP: &str = "DCIM/100CANON/IMG_2024_DUP.JPG";
+const ON_A: &str = "Foto's/2024/2024-06/IMG_2024_DUP.JPG";
+
+/// Index drive A and give its photo a stored content hash, as after an import.
+fn index_a_with_hash(env: &mut Env) {
+    env.svc.scan_volume("fake:A").unwrap();
+    let photo = env
+        .svc
+        .store
+        .get_photo_by_path("fake:A", ON_A)
+        .unwrap()
+        .unwrap();
+    let hash = kiekbuddy_core::hashing::full_hash_file(&env.drive_a.join(ON_A)).unwrap();
+    env.svc
+        .store
+        .set_photo_content_hash(photo.id, &hash)
+        .unwrap();
+}
+
+#[test]
+fn cleanup_never_counts_a_file_as_its_own_copy() {
+    let mut env = build_env();
+    index_a_with_hash(&mut env);
+    fs::remove_file(env.card_dir.join(DUP)).unwrap();
+
+    let report = env.svc.cleanup_remove("fake:A", &[ON_A.into()]).unwrap();
+    assert!(report.removed.is_empty());
+    assert_eq!(report.kept[0].reason, "no_saved_copy");
+    assert!(env.drive_a.join(ON_A).is_file());
+}
+
+#[test]
+fn cleanup_does_not_accept_a_copy_on_the_same_drive() {
+    let mut env = build_env();
+    let second = "Foto's/2024/2024-06/again.JPG";
+    fs::copy(env.drive_a.join(ON_A), env.drive_a.join(second)).unwrap();
+    index_a_with_hash(&mut env);
+    let hash = kiekbuddy_core::hashing::full_hash_file(&env.drive_a.join(second)).unwrap();
+    let photo = env
+        .svc
+        .store
+        .get_photo_by_path("fake:A", second)
+        .unwrap()
+        .unwrap();
+    env.svc
+        .store
+        .set_photo_content_hash(photo.id, &hash)
+        .unwrap();
+
+    let report = env
+        .svc
+        .cleanup_remove("fake:A", &[ON_A.into(), second.into()])
+        .unwrap();
+    assert!(report.removed.is_empty());
+    assert!(env.drive_a.join(ON_A).is_file() && env.drive_a.join(second).is_file());
+}
+
+#[test]
+fn cleanup_removes_only_with_an_unchanged_copy_elsewhere() {
+    let mut env = build_env();
+    index_a_with_hash(&mut env);
+    let original = fs::read(env.drive_a.join(ON_A)).unwrap();
+
+    // The stored hash is out of date: the copy changed since it was indexed.
+    fs::write(env.drive_a.join(ON_A), b"damaged").unwrap();
+    let report = env.svc.cleanup_remove("fake:card", &[DUP.into()]).unwrap();
+    assert!(report.removed.is_empty());
+    assert!(env.card_dir.join(DUP).is_file());
+
+    fs::write(env.drive_a.join(ON_A), original).unwrap();
+    let report = env.svc.cleanup_remove("fake:card", &[DUP.into()]).unwrap();
+    assert_eq!(report.removed, vec![DUP.to_string()]);
+    assert!(env.drive_a.join(ON_A).is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_and_duplicates_see_through_links() {
+    let mut env = build_env();
+    index_a_with_hash(&mut env);
+    // The "copy" on drive A is only a link to the file on the card.
+    fs::remove_file(env.drive_a.join(ON_A)).unwrap();
+    std::os::unix::fs::symlink(env.card_dir.join(DUP), env.drive_a.join(ON_A)).unwrap();
+    let report = env.svc.cleanup_remove("fake:card", &[DUP.into()]).unwrap();
+    assert!(report.removed.is_empty());
+
+    std::os::unix::fs::symlink(env.card_dir.join(DUP), env.card_dir.join("link.JPG")).unwrap();
+    let report = env
+        .svc
+        .duplicates_remove("fake:card", "link.JPG", &[DUP.into()])
+        .unwrap();
+    assert!(report.removed.is_empty());
+    assert!(env.card_dir.join(DUP).is_file());
+}
+
+#[test]
+fn imported_photos_can_be_cleaned_from_the_card_after_a_rescan() {
+    let mut env = build_env();
+    approve_plan(&mut env);
+    let rel = "DCIM/100CANON/IMG_2025.JPG";
+    let job = env
+        .svc
+        .start_ingest("fake:card", Some(&[rel.to_string()]), None, &[])
+        .unwrap();
+    env.svc.run_job(&job.id).unwrap();
+    env.svc.scan_volume("fake:B").unwrap();
+
+    let report = env.svc.cleanup_remove("fake:card", &[rel.into()]).unwrap();
+    assert_eq!(report.removed, vec![rel.to_string()], "{:?}", report.kept);
+}
+
+#[test]
+fn keep_both_stays_kept_until_a_new_copy_appears() {
+    let mut env = build_env();
+    let second = "Foto's/2024/2024-06/again.JPG";
+    fs::copy(env.drive_a.join(ON_A), env.drive_a.join(second)).unwrap();
+    env.svc.scan_volume("fake:A").unwrap();
+    let groups = env.svc.duplicates_scan("fake:A").unwrap();
+    let group: Vec<String> = groups[0]
+        .copies
+        .iter()
+        .map(|c| c.rel_path.clone())
+        .collect();
+
+    let renamed = env
+        .svc
+        .duplicates_rename("fake:A", second, "again (copy).JPG", &group)
+        .unwrap();
+    assert!(env.drive_a.join(&renamed).is_file());
+    assert!(env.svc.duplicates_scan("fake:A").unwrap().is_empty());
+    assert!(env
+        .svc
+        .store
+        .get_photo_by_path("fake:A", &renamed)
+        .unwrap()
+        .is_some());
+
+    fs::copy(env.drive_a.join(ON_A), env.drive_a.join("third.JPG")).unwrap();
+    env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!(
+        env.svc.duplicates_scan("fake:A").unwrap()[0].copies.len(),
+        3
+    );
+}
+
+#[test]
+fn a_deleted_library_file_is_not_already_saved() {
+    let mut env = build_env();
+    approve_plan(&mut env);
+    index_a_with_hash(&mut env);
+    fs::remove_file(env.drive_a.join(ON_A)).unwrap();
+    let plan = env
+        .svc
+        .plan_ingest("fake:card", Some(&[DUP.to_string()]), None)
+        .unwrap();
+    assert!(plan.conflicts.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_folders_on_a_card_are_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = build_env();
+    let locked = env.card_dir.join("DCIM/extra");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = fs::read_dir(&locked).is_ok(); // running as root
+    let scan = env.svc.scan_card("fake:card").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if !readable_anyway {
+        assert_eq!(scan.unreadable, vec!["DCIM/extra".to_string()]);
+    }
+}

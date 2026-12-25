@@ -79,6 +79,7 @@ export interface CardScan {
   volume_name: string;
   photos: CardPhoto[];
   videos_skipped: number;
+  unreadable: string[];
   first_year: number | null;
   last_year: number | null;
   total_bytes: number;
@@ -417,7 +418,7 @@ export interface Backend {
   cleanup_remove(volume_id: string, rel_paths: string[]): Promise<CleanupReport>;
   duplicates_scan(volume_id: string): Promise<DuplicateGroup[]>;
   duplicates_remove(volume_id: string, keep_rel: string, remove_rels: string[]): Promise<CleanupReport>;
-  duplicates_rename(volume_id: string, rel_path: string, new_name: string): Promise<string>;
+  duplicates_rename(volume_id: string, rel_path: string, new_name: string, group: string[]): Promise<string>;
   plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null, destination_folder?: string | null): Promise<IngestPlan>;
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null, destination_folder?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;

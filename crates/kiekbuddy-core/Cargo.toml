@@ -17,6 +17,7 @@ uuid.workspace = true
 argon2.workspace = true
 image.workspace = true
 walkdir.workspace = true
+same-file.workspace = true
 rand_core = { version = "0.6", features = ["getrandom"] }
 
 [dev-dependencies]

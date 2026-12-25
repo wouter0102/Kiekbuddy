@@ -38,6 +38,8 @@ pub struct CardScan {
     pub volume_name: String,
     pub photos: Vec<CardPhoto>,
     pub videos_skipped: usize,
+    /// Files or folders that could not be read, so they are not in `photos`.
+    pub unreadable: Vec<String>,
     pub first_year: Option<i32>,
     pub last_year: Option<i32>,
     pub total_bytes: u64,
@@ -155,6 +157,20 @@ pub struct LibraryOverview {
     pub unknown_date_count: i64,
     /// Questions from users that the administrator has not handled yet.
     pub open_questions: i64,
+}
+
+fn kept_both_key(volume_id: &str, hash: &str) -> String {
+    format!("kept_both:{volume_id}:{hash}")
+}
+
+fn unreadable_name(root: &Path, path: Option<&Path>) -> String {
+    path.map(|p| {
+        p.strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .to_string()
+    })
+    .unwrap_or_default()
 }
 
 /// A photo on a card/drive shown in the Free up space flow.
@@ -1372,6 +1388,7 @@ impl AppService {
             .unwrap_or_else(|| volume_id.to_string());
         let mut photos: Vec<CardPhoto> = Vec::new();
         let mut videos_skipped = 0usize;
+        let mut unreadable: Vec<String> = Vec::new();
         let mut total_bytes = 0u64;
 
         for entry in WalkDir::new(&root)
@@ -1385,7 +1402,13 @@ impl AppService {
                 name != "$recycle.bin" && name != "system volume information"
             })
         {
-            let Ok(entry) = entry else { continue };
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    unreadable.push(unreadable_name(&root, e.path()));
+                    continue;
+                }
+            };
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -1400,7 +1423,10 @@ impl AppService {
                 Ok(r) => pathing::normalize_rel(&r.to_string_lossy()),
                 Err(_) => continue,
             };
-            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(meta) = entry.metadata() else {
+                unreadable.push(rel);
+                continue;
+            };
             let size = meta.len();
             let md = exif::read_media_metadata(path);
             let partial = hashing::partial_hash_file(path).ok();
@@ -1443,6 +1469,7 @@ impl AppService {
             last_year: years.iter().max().copied(),
             total_bytes,
             videos_skipped,
+            unreadable,
             photos,
         })
     }
@@ -2088,7 +2115,16 @@ impl AppService {
             .collect())
     }
 
-    fn cleanup_check_one(&self, root: &Path, rel_path: &str, filename: &str) -> CleanupCheck {
+    /// A photo may only be removed when another drive holds a file with exactly
+    /// the same content. The index only suggests candidates: each one is read
+    /// again now, and the file being removed never counts as its own copy.
+    fn cleanup_check_one(
+        &self,
+        volume_id: &str,
+        root: &Path,
+        rel_path: &str,
+        filename: &str,
+    ) -> CleanupCheck {
         let check = |ok: bool, reason: &str| CleanupCheck {
             rel_path: rel_path.to_string(),
             filename: filename.to_string(),
@@ -2108,11 +2144,19 @@ impl AppService {
             return check(false, "lookup_failed");
         };
         let saved = copies.iter().any(|(vol, rel)| {
-            self.roots
+            if vol == volume_id {
+                return false;
+            }
+            let Some(copy) = self
+                .roots
                 .get(vol)
                 .and_then(|r| pathing::safe_join_rel(r, rel))
-                .map(|p| p.is_file())
-                .unwrap_or(false)
+            else {
+                return false;
+            };
+            // The same drive can be visible twice (nested mounts, links).
+            matches!(same_file::is_same_file(&abs, &copy), Ok(false))
+                && hashing::full_hash_file(&copy).is_ok_and(|h| h == hash)
         });
         if saved {
             check(true, "verified_saved_copy")
@@ -2132,7 +2176,7 @@ impl AppService {
         let mut out = Vec::new();
         for rel in rel_paths {
             let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
-            out.push(self.cleanup_check_one(&root, rel, name));
+            out.push(self.cleanup_check_one(volume_id, &root, rel, name));
         }
         Ok(out)
     }
@@ -2148,7 +2192,7 @@ impl AppService {
         let mut report = CleanupReport::default();
         for rel in rel_paths {
             let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
-            let check = self.cleanup_check_one(&root, rel, name);
+            let check = self.cleanup_check_one(volume_id, &root, rel, name);
             if !check.ok {
                 report.kept.push(check);
                 continue;
@@ -2158,7 +2202,10 @@ impl AppService {
                 continue;
             };
             match std::fs::remove_file(&abs) {
-                Ok(()) => report.removed.push(rel.clone()),
+                Ok(()) => {
+                    self.forget_removed(volume_id, rel);
+                    report.removed.push(rel.clone());
+                }
                 Err(_) => report.kept.push(CleanupCheck {
                     ok: false,
                     reason: "remove_failed".into(),
@@ -2243,7 +2290,7 @@ impl AppService {
                 });
             }
             for (hash, copies) in by_hash {
-                if copies.len() >= 2 {
+                if copies.len() >= 2 && !self.kept_both(volume_id, &hash, &copies)? {
                     groups.push(DuplicateGroup { hash, copies });
                 }
             }
@@ -2258,6 +2305,7 @@ impl AppService {
         volume_id: &str,
         rel_path: &str,
         new_name: &str,
+        group: &[String],
     ) -> CoreResult<String> {
         let root = self.cleanup_root(volume_id)?;
         let abs = pathing::safe_join_rel(&root, rel_path)
@@ -2280,10 +2328,40 @@ impl AppService {
         } else {
             format!("{dir}/{unique}")
         };
+        let hash = hashing::full_hash_file(&target).map_err(|e| CoreError::Other(e.to_string()))?;
+        let kept: Vec<String> = group
+            .iter()
+            .map(|r| pathing::rel_path_key(if r == rel_path { &new_rel } else { r }))
+            .collect();
+        self.store.set_setting(
+            &kept_both_key(volume_id, &hash),
+            &serde_json::to_string(&kept).map_err(|e| CoreError::Other(e.to_string()))?,
+        )?;
+        self.store
+            .rename_photo_path(volume_id, rel_path, &new_rel, &unique)?;
         crate::logging::info(format!(
             "duplicate kept both: renamed {rel_path} to {new_rel}"
         ));
         Ok(new_rel)
+    }
+
+    /// Whether the user chose to keep every one of these identical copies.
+    /// A new copy that was not there at the time brings the group back.
+    fn kept_both(&self, volume_id: &str, hash: &str, copies: &[DuplicateCopy]) -> CoreResult<bool> {
+        let Some(json) = self.store.get_setting(&kept_both_key(volume_id, hash))? else {
+            return Ok(false);
+        };
+        let kept: HashSet<String> = serde_json::from_str(&json).unwrap_or_default();
+        Ok(copies
+            .iter()
+            .all(|c| kept.contains(&pathing::rel_path_key(&c.rel_path))))
+    }
+
+    /// The file is already gone, so an index error must not fail the removal.
+    fn forget_removed(&self, volume_id: &str, rel_path: &str) {
+        if let Err(e) = self.store.mark_photo_missing(volume_id, rel_path) {
+            crate::logging::warn(format!("index not updated for {rel_path}: {e}"));
+        }
     }
 
     /// Remove selected duplicate copies, requiring that the kept copy exists and
@@ -2314,6 +2392,16 @@ impl AppService {
                 });
                 continue;
             };
+            // Never remove the kept file through another name or a link.
+            if !matches!(same_file::is_same_file(&keep_abs, &abs), Ok(false)) {
+                report.kept.push(CleanupCheck {
+                    rel_path: rel.clone(),
+                    filename: rel.clone(),
+                    ok: false,
+                    reason: "same_file".into(),
+                });
+                continue;
+            }
             let hash = hashing::full_hash_file(&abs).unwrap_or_default();
             if hash != keep_hash {
                 report.kept.push(CleanupCheck {
@@ -2325,7 +2413,10 @@ impl AppService {
                 continue;
             }
             match std::fs::remove_file(&abs) {
-                Ok(()) => report.removed.push(rel.clone()),
+                Ok(()) => {
+                    self.forget_removed(volume_id, rel);
+                    report.removed.push(rel.clone());
+                }
                 Err(_) => report.kept.push(CleanupCheck {
                     rel_path: rel.clone(),
                     filename: rel.clone(),

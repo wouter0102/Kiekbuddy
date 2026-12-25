@@ -556,6 +556,8 @@ impl Store {
                 partial_hash = excluded.partial_hash,
                 gps_lat = excluded.gps_lat,
                 gps_lon = excluded.gps_lon,
+                content_hash = CASE WHEN size_bytes = excluded.size_bytes
+                    AND mtime_ns = excluded.mtime_ns THEN content_hash END,
                 missing = 0,
                 last_seen_at = excluded.last_seen_at
              RETURNING id",
@@ -706,6 +708,42 @@ impl Store {
     }
 
     /// Remove a photo row and its album links (used by undo of a copy).
+    /// The file was removed by Kiekbuddy: hide it from the library.
+    pub fn mark_photo_missing(&self, volume_id: &str, rel_path: &str) -> CoreResult<()> {
+        self.conn.execute(
+            "UPDATE photos SET missing = 1 WHERE volume_id = ?1 AND rel_path_key = ?2",
+            params![volume_id, crate::pathing::rel_path_key(rel_path)],
+        )?;
+        Ok(())
+    }
+
+    /// The file was renamed by Kiekbuddy: keep its index entry and albums.
+    pub fn rename_photo_path(
+        &self,
+        volume_id: &str,
+        old_rel: &str,
+        new_rel: &str,
+        filename: &str,
+    ) -> CoreResult<()> {
+        let new_key = crate::pathing::rel_path_key(new_rel);
+        // A leftover entry of a file that no longer exists may hold the new name.
+        if let Some(stale) = self.get_photo_by_path(volume_id, new_rel)? {
+            self.delete_photo(stale.id)?;
+        }
+        self.conn.execute(
+            "UPDATE photos SET rel_path = ?3, rel_path_key = ?4, filename = ?5
+             WHERE volume_id = ?1 AND rel_path_key = ?2",
+            params![
+                volume_id,
+                crate::pathing::rel_path_key(old_rel),
+                new_rel,
+                new_key,
+                filename
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_photo(&self, photo_id: i64) -> CoreResult<()> {
         self.conn.execute(
             "DELETE FROM album_photos WHERE photo_id = ?1",

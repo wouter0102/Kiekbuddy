@@ -419,9 +419,10 @@ async fn duplicates_rename(
     volume_id: String,
     rel_path: String,
     new_name: String,
+    group: Vec<String>,
 ) -> Result<String, WireError> {
     run_blocking(&state, move |s| {
-        s.duplicates_rename(&volume_id, &rel_path, &new_name)
+        s.duplicates_rename(&volume_id, &rel_path, &new_name, &group)
     })
     .await
 }

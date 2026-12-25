@@ -401,6 +401,17 @@
   }
 </script>
 
+{#snippet unreadableWarning()}
+  {#if scan && scan.unreadable.length > 0}
+    <div class="callout err" role="alert" style="margin: 12px 0">
+      <strong>{t('wizard.unreadable', { n: scan.unreadable.length })}</strong>
+      <ul class="small">
+        {#each scan.unreadable.slice(0, 5) as name, i (i)}<li>{name}</li>{/each}
+      </ul>
+    </div>
+  {/if}
+{/snippet}
+
 <svelte:window onkeydown={onDialogKey} />
 
 <div class="overlay">
@@ -463,6 +474,7 @@
         {:else if scan}
           <h1>{cardTitle}</h1>
           <p class="meta">{cardMeta}</p>
+          {@render unreadableWarning()}
           <label class="field" style="margin-top: 14px">
             <span>{t('wizard.destinationChoiceLabel')}</span>
             <select class="select" bind:value={destinationId} aria-label={t('wizard.destinationChoiceLabel')}>
@@ -643,6 +655,7 @@
           </button>
         </div>
       {:else if step === 'done' && outcome}
+        {@render unreadableWarning()}
         <div class="center" style="padding-top: 6px">
           <div class="done-mark" class:undone={!!undoReport} aria-hidden="true">{undoReport ? '↩' : '✓'}</div>
           {#if undoReport}

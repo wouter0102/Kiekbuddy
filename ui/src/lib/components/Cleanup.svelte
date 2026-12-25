@@ -75,13 +75,17 @@
     if (loadedVolumeId === volumeId && photos.length > 0) return;
     loading = true;
     error = null;
+    const id = volumeId;
+    photos = [];
     try {
-      photos = await backend.cleanup_scan(volumeId);
-      loadedVolumeId = volumeId;
+      const found = await backend.cleanup_scan(id);
+      if (id !== volumeId) return;
+      photos = found;
+      loadedVolumeId = id;
     } catch (e) {
-      error = errorMessage(e);
+      if (id === volumeId) error = errorMessage(e);
     } finally {
-      loading = false;
+      if (id === volumeId) loading = false;
     }
   }
   async function startSelect(id: string, action: 'remove' | 'duplicates' = 'remove') {
@@ -115,9 +119,13 @@
     if (!volumeId) return;
     loading = true;
     error = null;
+    const id = volumeId;
+    dupGroups = [];
     try {
-      dupGroups = await backend.duplicates_scan(volumeId);
-      loadedDupVolumeId = volumeId;
+      const found = await backend.duplicates_scan(id);
+      if (id !== volumeId) return;
+      dupGroups = found;
+      loadedDupVolumeId = id;
       const keep: Record<string, string> = {};
       const inc = new Set<string>();
       for (const g of dupGroups) {
@@ -128,9 +136,9 @@
       dupKeep = keep;
       dupIncluded = inc;
     } catch (e) {
-      error = errorMessage(e);
+      if (id === volumeId) error = errorMessage(e);
     } finally {
-      loading = false;
+      if (id === volumeId) loading = false;
     }
   }
   async function onHubContinue() {
@@ -193,6 +201,9 @@
       error = errorMessage(e);
       step = 'review';
       return;
+    } finally {
+      loadedVolumeId = null;
+      loadedDupVolumeId = null;
     }
     step = 'done';
   }
@@ -204,10 +215,11 @@
     const base = extra.filename.replace(/\.[^.]+$/, '');
     const ext = extra.filename.match(/\.[^.]+$/)?.[0] ?? '';
     try {
-      const newRel = await backend.duplicates_rename(volumeId, extra.rel_path, `${base} (copy)${ext}`);
+      const newRel = await backend.duplicates_rename(volumeId, extra.rel_path, `${base} (copy)${ext}`, g.copies.map((c) => c.rel_path));
       dupInfo = t('cleanup.dupRenamed', { name: newRel.split('/').pop() ?? newRel });
-      await loadDuplicates();
-      if (dupGroups.length === 0) { /* reloaded; groups gone */ }
+      // Drop only this group, so the other choices stay as they are.
+      dupGroups = dupGroups.filter((x) => x.hash !== g.hash);
+      loadedVolumeId = null;
     } catch (e) {
       error = errorMessage(e);
     }
@@ -395,10 +407,10 @@
       {@const removed = report?.removed.length ?? 0}
       {@const kept = report?.kept.length ?? 0}
       <div class="cleanup-done-mark" aria-hidden="true">✓</div>
-      <h1>{driveAction === 'duplicates' ? t('cleanup.doneDupTitle', { n: removed }) : t('cleanup.doneTitle', { n: removed })}</h1>
-      <p class="lead" style="font-size: 20px;font-weight: 700">{driveAction === 'duplicates' ? t('cleanup.doneDupLead') : t('cleanup.doneLead', { n: stayCount })}</p>
+      <h1>{driveAction === 'duplicates' ? t('cleanup.doneDupTitle', { n: removed }) : isDrive ? t('cleanup.doneTitleDrive', { n: removed }) : t('cleanup.doneTitle', { n: removed })}</h1>
+      <p class="lead" style="font-size: 20px;font-weight: 700">{driveAction === 'duplicates' ? t('cleanup.doneDupLead') : isDrive ? t('cleanup.doneLeadDrive', { n: photos.length - removed }) : t('cleanup.doneLead', { n: photos.length - removed })}</p>
       <div class="callout ok" style="margin: 18px 0">{t('cleanup.doneCheck', { removed, kept })}</div>
-      <div class="callout info"><strong>{t('cleanup.cameraSafeTitle')}</strong><br><span class="small">{t('cleanup.cameraSafeBody')}</span></div>
+      {#if isCard}<div class="callout info"><strong>{t('cleanup.cameraSafeTitle')}</strong><br><span class="small">{t('cleanup.cameraSafeBody')}</span></div>{/if}
       <div class="row wrap" style="margin-top: 20px">
         <button type="button" class="btn btn-secondary" onclick={onBack}>{t('cleanup.backHome')}</button>
       </div>
@@ -407,10 +419,10 @@
       <button type="button" class="back-link" onclick={() => (step = 'hub')}>← {t('cleanup.back')}</button>
       <div class="start-kicker">{t('cleanup.dupKicker')}</div>
       <h1>{loading ? t('cleanup.scanningDup') : dupGroups.length === 0 ? t('cleanup.noDup') : t('cleanup.dupFound', { n: dupGroups.reduce((s, g) => s + g.copies.length - 1, 0) })}</h1>
+      {#if dupInfo}<div class="callout info" style="margin-bottom: 12px">{dupInfo}</div>{/if}
       {#if loading}<div class="empty"><span class="spinner"></span></div>
       {:else if dupGroups.length > 0}
         <p class="muted">{t('cleanup.dupIntro')}</p>
-        {#if dupInfo}<div class="callout info" style="margin-bottom: 12px">{dupInfo}</div>{/if}
         <div class="stack" style="margin-top: 18px">
           {#each dupGroups as g (g.hash)}
             {@const keepRel = dupKeep[g.hash] ?? ''}
