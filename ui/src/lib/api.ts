@@ -55,6 +55,8 @@ export async function getBackend(): Promise<Backend> {
       start_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id: string | null = null, destination_folder: string | null = null) =>
         call('start_ingest', { volume_id, selected, album_id, keep_duplicates, destination_volume_id, destination_folder }),
       run_job: (job_id: string) => call('run_job', { job_id }),
+      unfinished_job: () => call('unfinished_job'),
+      abandon_job: (job_id: string) => call('abandon_job', { job_id }),
       job_view: (job_id: string) => call('job_view', { job_id }),
       job_progress: (job_id: string) => call('job_progress', { job_id }),
       undo_job: (job_id: string) => call('undo_job', { job_id }),

@@ -43,6 +43,22 @@ pub fn is_in_bin(path: &str) -> bool {
         || folders.windows(3).any(|w| w == [".local", "share", "trash"])
 }
 
+/// Clean a folder typed by the user (`Foto's / Vakantie 2026`). `None` when it
+/// is empty or tries to leave the drive.
+pub fn clean_folder(input: &str) -> Option<String> {
+    if !is_safe_rel(input.trim()) {
+        return None;
+    }
+    let parts: Vec<String> = input
+        .replace('\\', "/")
+        .split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != ".")
+        .map(sanitize_component)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 /// Case-insensitive key for a relative path (Windows semantics on every OS).
 pub fn rel_path_key(rel: &str) -> String {
     normalize_rel(rel).to_lowercase()

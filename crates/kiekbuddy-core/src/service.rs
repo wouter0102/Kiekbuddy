@@ -173,6 +173,13 @@ fn unreadable_name(root: &Path, path: Option<&Path>) -> String {
     .unwrap_or_default()
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UnfinishedJob {
+    pub job: Job,
+    pub copied: usize,
+    pub left: usize,
+}
+
 /// A photo on a card/drive shown in the Free up space flow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CleanupPhoto {
@@ -1289,6 +1296,7 @@ impl AppService {
             .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
         let rel = pathing::normalize_rel(rel_path);
         let abs = pathing::safe_join_rel(root, &rel)
+            .filter(|p| exif::is_media_path(p))
             .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
         let meta = fs::metadata(&abs)?;
         if !meta.is_file() {
@@ -1350,6 +1358,7 @@ impl AppService {
             .get(volume_id)
             .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
         let abs = pathing::safe_join_rel(root, rel_path)
+            .filter(|p| exif::is_media_path(p))
             .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
         Ok(fs::read(abs)?)
     }
@@ -1603,6 +1612,13 @@ impl AppService {
             }
         }
 
+        let explicit_folder = match destination_folder {
+            Some(folder) => Some(pathing::clean_folder(folder).ok_or_else(|| {
+                CoreError::InvalidInput("choose a folder on the drive".to_string())
+            })?),
+            None => None,
+        };
+
         let mut conflicts: Vec<ConflictItem> = Vec::new();
         let mut issues: Vec<PlanIssue> = Vec::new();
         let mut planned: Vec<PlannedItem> = Vec::new();
@@ -1652,10 +1668,7 @@ impl AppService {
                         .as_deref()
                         .and_then(|d| d.get(8..10))
                         .and_then(|d| d.parse::<u32>().ok());
-                    let explicit_folder = destination_folder
-                        .map(pathing::normalize_rel)
-                        .filter(|f| !f.is_empty() && pathing::is_safe_rel(f));
-                    let dir = explicit_folder.unwrap_or_else(|| {
+                    let dir = explicit_folder.clone().unwrap_or_else(|| {
                         pathing::dest_rel_dir_structured(
                             p.taken_year,
                             p.taken_month,
@@ -1877,6 +1890,7 @@ impl AppService {
             .map(|p| (pathing::rel_path_key(&p.rel_path), p))
             .collect();
 
+        let tx = self.store.conn.unchecked_transaction()?;
         let job = self.store.create_job("ingest", Some(volume_id), album_id)?;
         let mut seq = 0i64;
         for p in chosen {
@@ -1920,6 +1934,7 @@ impl AppService {
             )?;
             seq += 1;
         }
+        tx.commit()?;
         let full = self
             .store
             .get_job(&job.id)?
@@ -2065,6 +2080,42 @@ impl AppService {
             album_name,
             source_volume_name,
         })
+    }
+
+    /// The newest import that stopped before all photos were copied (paused,
+    /// failed, or cut off by a crash), so the user can finish it.
+    pub fn unfinished_job(&self) -> CoreResult<Option<UnfinishedJob>> {
+        let job = self.store.list_jobs(100)?.into_iter().find(|j| {
+            j.kind == "ingest" && (j.state == job_state::RUNNING || j.state.starts_with("paused_"))
+        });
+        let Some(job) = job else { return Ok(None) };
+        let progress = self.job_progress(&job.id)?;
+        Ok(Some(UnfinishedJob {
+            copied: progress.done,
+            left: progress.total - progress.done - progress.skipped,
+            job,
+        }))
+    }
+
+    /// The user does not want to finish this import. Copied photos stay.
+    pub fn abandon_job(&self, job_id: &str) -> CoreResult<()> {
+        let job = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("job {job_id}")))?;
+        if job.state != job_state::RUNNING && !job.state.starts_with("paused_") {
+            return Err(CoreError::InvalidInput(
+                "this import is already finished".to_string(),
+            ));
+        }
+        for item in self.store.job_items(job_id)? {
+            if let Some(temp) = item.temp_path {
+                let _ = fs::remove_file(pathing::long_path(Path::new(&temp)));
+            }
+        }
+        self.store
+            .set_job_state(job_id, job_state::ABANDONED, true)?;
+        Ok(())
     }
 
     pub fn recent_jobs(&self, limit: i64) -> CoreResult<Vec<Job>> {

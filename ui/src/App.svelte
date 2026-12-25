@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
   import { getBackend, isTauri } from './lib/api';
-  import type { Backend, LibraryItem, LibraryOverview, PhotoFilter, Settings, UpdateInfo } from './lib/types';
+  import type { Backend, LibraryItem, LibraryOverview, PhotoFilter, Settings, UnfinishedJob, UpdateInfo } from './lib/types';
   import Library from './lib/components/Library.svelte';
   import Start from './lib/components/Start.svelte';
   import Cleanup from './lib/components/Cleanup.svelte';
@@ -30,6 +30,9 @@
   let wizardOpen = $state(false);
   // null = open on the source step so the worker picks the card/drive for this import.
   let wizardVolumeId = $state<string | null>(null);
+  // An import that stopped before all photos were copied, and the one being finished.
+  let unfinished = $state<UnfinishedJob | null>(null);
+  let resumeJob = $state<UnfinishedJob | null>(null);
   let knownCards = $state<Set<string>>(new Set());
   let firstPoll = true;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -50,6 +53,7 @@
     try {
       backend = await getBackend();
       await refreshAll();
+      await checkUnfinished();
       ready = true;
       pollTimer = setInterval(pollVolumes, 2000);
       if (isTauri()) {
@@ -121,6 +125,30 @@
     settings = st;
   }
 
+  async function checkUnfinished() {
+    try {
+      unfinished = (await backend?.unfinished_job()) ?? null;
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    }
+  }
+
+  function finishUnfinished() {
+    if (!unfinished) return;
+    resumeJob = unfinished;
+    openWizard(unfinished.job.source_volume_id ?? null);
+  }
+
+  async function abandonUnfinished() {
+    if (!backend || !unfinished) return;
+    try {
+      await backend.abandon_job(unfinished.job.id);
+      await checkUnfinished();
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    }
+  }
+
   /** Called by children after an action changed data. */
   async function onChanged() {
     await refreshAll();
@@ -186,9 +214,11 @@
   async function wizardDone() {
     wizardOpen = false;
     wizardVolumeId = null;
+    resumeJob = null;
     clearImageCache();
     try {
       await refreshAll();
+      await checkUnfinished();
       // Everything that was already connected is known now: don't auto-open for it.
       knownCards = new Set(
         (overview?.volumes ?? []).filter((v) => v.looks_like_card && v.online).map((v) => v.volume.id)
@@ -230,7 +260,21 @@
     <p style="margin-top: 14px">{t('app.loading')}</p>
   </div>
 {:else}
+  {#snippet unfinishedStrip()}
+    {#if unfinished && !wizardOpen}
+      <div class="update-strip" role="status">
+        <span class="grow">
+          <strong>{t('unfinished.title')}</strong><br />
+          {t('unfinished.body', { copied: unfinished.copied, left: unfinished.left })}
+        </span>
+        <button class="btn btn-primary btn-sm" onclick={finishUnfinished}>{t('unfinished.finish')}</button>
+        <button class="btn btn-ghost btn-sm" onclick={abandonUnfinished}>{t('unfinished.dismiss')}</button>
+      </div>
+    {/if}
+  {/snippet}
+
   {#if route === 'start'}
+    {@render unfinishedStrip()}
     <Start
       cardConnected={overview?.volumes.some((v) => v.looks_like_card && v.online) ?? false}
       hasVolumes={(overview?.volumes.length ?? 0) > 0}
@@ -288,6 +332,8 @@
       </div>
     {/if}
 
+    {#if route !== 'cleanup'}{@render unfinishedStrip()}{/if}
+
     <main class="main">
       {#if route === 'home'}
         <Library
@@ -319,6 +365,7 @@
     <IngestWizard
       {backend}
       volumeId={wizardVolumeId}
+      resumeJobId={resumeJob?.job.id ?? null}
       volumes={overview?.volumes ?? []}
       {settings}
       onDone={wizardDone}

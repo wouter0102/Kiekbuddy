@@ -10,6 +10,7 @@
 //! completed files stay, and `run_job` resumes safely later. Undo removes only
 //! files created by that job whose content hash still matches the journal.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,9 @@ pub struct RunOutcome {
     pub skipped: usize,
     pub failed: usize,
     pub remaining: usize,
+    /// Files that could not be copied, as paths on the source.
+    #[serde(default)]
+    pub failed_files: Vec<String>,
     /// Volume id whose absence paused the job (card or destination drive).
     pub missing_volume: Option<String>,
     pub error: Option<String>,
@@ -229,9 +233,18 @@ fn run_paused(
         skipped,
         failed,
         remaining,
+        failed_files: failed_files(&items),
         missing_volume,
         error,
     })
+}
+
+fn failed_files(items: &[JobItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|i| i.state == ItemState::Failed)
+        .map(|i| i.source_path.clone())
+        .collect()
 }
 
 /// Run (or resume) an ingest job.
@@ -253,6 +266,11 @@ where
             "job {job_id} is not an ingest job"
         )));
     }
+    if job.state == job_state::ABANDONED {
+        return Err(CoreError::InvalidInput(
+            "this import was stopped for good".to_string(),
+        ));
+    }
     if job.state == job_state::UNDONE {
         return Err(CoreError::InvalidInput(
             "this job has already been undone".to_string(),
@@ -261,7 +279,12 @@ where
 
     let mut items = store.job_items(job_id)?;
     let total = items.len();
+    // The journal must survive a power cut.
+    store.conn.pragma_update(None, "synchronous", "FULL")?;
     recover_interrupted(store, &job, &mut items, volume_root)?;
+    // The drive folder seen first for each destination. A folder left behind by
+    // an unplugged drive is a different one and must not receive photos.
+    let mut pinned: HashMap<String, same_file::Handle> = HashMap::new();
     store.set_job_state(job_id, job_state::RUNNING, false)?;
 
     for idx in 0..items.len() {
@@ -307,6 +330,24 @@ where
                 None,
             );
         };
+        let same_drive = match same_file::Handle::from_path(&dst_root) {
+            Ok(now) => {
+                *pinned
+                    .entry(dest_volume.clone())
+                    .or_insert_with(|| same_file::Handle::from_path(&dst_root).unwrap_or(now))
+                    == same_file::Handle::from_path(&dst_root)?
+            }
+            Err(_) => false,
+        };
+        if !same_drive || !dst_root.is_dir() {
+            return run_paused(
+                store,
+                job_id,
+                job_state::PAUSED_DRIVE,
+                Some(dest_volume),
+                None,
+            );
+        }
         let Some(dest_rel_planned) = item.dest_path.clone() else {
             return run_paused(
                 store,
@@ -357,35 +398,52 @@ where
         items[idx] = cur.clone();
 
         // --- copy + hash source ---------------------------------------------
-        let copy_result: CoreResult<String> = (|| {
-            let mut src = File::open(pathing::long_path(&source_abs))?;
-            let mut dst = File::create(pathing::long_path(&temp_abs))?;
+        // Errors are tagged: `true` means the source file could not be read.
+        let copy_result: Result<String, (bool, std::io::Error)> = (|| {
+            let mut src = File::open(pathing::long_path(&source_abs)).map_err(|e| (true, e))?;
+            let mut dst = File::create(pathing::long_path(&temp_abs)).map_err(|e| (false, e))?;
             let mut hasher = StreamingHasher::new();
             let mut buf = vec![0u8; COPY_BUF];
             loop {
-                let n = src.read(&mut buf)?;
+                let n = src.read(&mut buf).map_err(|e| (true, e))?;
                 if n == 0 {
                     break;
                 }
                 hasher.update(&buf[..n]);
-                dst.write_all(&buf[..n])?;
+                dst.write_all(&buf[..n]).map_err(|e| (false, e))?;
             }
-            dst.flush()?;
-            dst.sync_all()?;
+            dst.flush().map_err(|e| (false, e))?;
+            dst.sync_all().map_err(|e| (false, e))?;
             Ok(hasher.finalize_hex())
         })();
         let source_hash = match copy_result {
             Ok(h) => h,
-            Err(e) => {
+            Err((reading, e)) => {
                 cleanup_temp(&temp_abs);
+                // A pulled card is gone altogether, or leaves an empty folder behind.
+                let is_card_gone =
+                    fs::read_dir(&src_root).map_or(true, |mut entries| entries.next().is_none());
                 let mut back = item.clone();
-                back.state = ItemState::Pending;
                 back.temp_path = None;
+                // One unreadable file must not hold up all the others.
+                if reading && !is_card_gone {
+                    back.state = ItemState::Failed;
+                    back.error_code = Some("read_failed".to_string());
+                    store.update_job_item(&back)?;
+                    items[idx] = back;
+                    store.add_event(
+                        Some(job_id),
+                        "item_failed",
+                        &serde_json::json!({"seq": item.seq, "reason": "read_failed"}).to_string(),
+                    )?;
+                    progress(&item, idx + 1, total);
+                    continue;
+                }
+                back.state = ItemState::Pending;
                 store.update_job_item(&back)?;
                 items[idx] = back;
-                let is_card_gone = !source_abs.exists();
                 // ENOSPC (Linux 28), ERROR_DISK_FULL (Windows 112), ERROR_HANDLE_DISK_FULL (39)
-                let disk_full = matches!(&e, CoreError::Io(io) if matches!(io.raw_os_error(), Some(28) | Some(112) | Some(39)));
+                let disk_full = matches!(e.raw_os_error(), Some(28) | Some(112) | Some(39));
                 let state = if is_card_gone {
                     job_state::PAUSED_CARD
                 } else if disk_full {
@@ -397,18 +455,14 @@ where
                     store,
                     job_id,
                     state,
-                    if is_card_gone {
-                        Some(source_volume)
-                    } else {
-                        None
-                    },
-                    Some(format!("kopiëren mislukt: {e}")),
+                    is_card_gone.then_some(source_volume),
+                    Some(format!("copy failed: {e}")),
                 );
             }
         };
 
         // --- verify the written temp file -------------------------------------
-        let verify_hash = hashing::full_hash_file(&temp_abs).unwrap_or_default();
+        let verify_hash = hashing::full_hash_from_disk(&temp_abs).unwrap_or_default();
         if verify_hash != source_hash {
             cleanup_temp(&temp_abs);
             let mut failed = item.clone();
@@ -483,6 +537,12 @@ where
             items[idx] = failed;
             let _ = last_err;
             continue;
+        }
+
+        // Make the new name itself survive a power cut.
+        #[cfg(unix)]
+        if let Ok(dir) = File::open(&dest_dir_abs) {
+            let _ = dir.sync_all();
         }
 
         // --- commit: photo row + album link + item done ----------------------
@@ -589,6 +649,7 @@ where
         skipped,
         failed,
         remaining,
+        failed_files: failed_files(&items),
         missing_volume: None,
         error,
     })
@@ -742,7 +803,6 @@ mod tests {
     use super::*;
     use crate::model::PhotoFilter;
     use crate::testutil;
-    use std::collections::HashMap;
 
     fn roots(pairs: &[(&str, &Path)]) -> HashMap<String, PathBuf> {
         pairs
@@ -917,17 +977,17 @@ mod tests {
     #[test]
     fn pauses_when_card_disappears_and_resumes() {
         let f = make_fixture();
-        // Second source file is missing (simulates a card pulled mid-job).
         let hidden = f._dir.path().join("hidden");
-        fs::create_dir_all(&hidden).unwrap();
-        fs::rename(
-            f.card.join("DCIM/IMG_0002.JPG"),
-            hidden.join("IMG_0002.JPG"),
-        )
-        .unwrap();
-
         let map = roots(&[("card", &f.card), ("driveA", &f.drive_a)]);
-        let out = run_job(&f.store, &f.job_id, &resolver(&map), &mut |_, _, _| {}).unwrap();
+        // The card is pulled right after the first photo.
+        let mut pulled = false;
+        let out = run_job(&f.store, &f.job_id, &resolver(&map), &mut |_, _, _| {
+            if !pulled {
+                pulled = true;
+                fs::rename(&f.card, &hidden).unwrap();
+            }
+        })
+        .unwrap();
         assert!(out.is_paused());
         assert_eq!(out.state, job_state::PAUSED_CARD);
         assert_eq!(out.done, 1);
@@ -953,11 +1013,7 @@ mod tests {
         assert!(items[1].temp_path.is_none());
 
         // Card comes back → resume completes the remaining items only.
-        fs::rename(
-            hidden.join("IMG_0002.JPG"),
-            f.card.join("DCIM/IMG_0002.JPG"),
-        )
-        .unwrap();
+        fs::rename(&hidden, &f.card).unwrap();
         let out2 = run_job(&f.store, &f.job_id, &resolver(&map), &mut |_, _, _| {}).unwrap();
         assert!(out2.is_finished());
         assert_eq!((out2.done, out2.failed, out2.remaining), (3, 0, 0));

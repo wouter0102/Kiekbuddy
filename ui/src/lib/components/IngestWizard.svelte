@@ -10,6 +10,7 @@
 
   let {
     backend,
+    resumeJobId = null,
     volumeId: initialVolumeId,
     volumes = [],
     settings = null,
@@ -18,6 +19,7 @@
     backend: Backend;
     /** The card/drive to scan, or `null` to let the user pick the source first. */
     volumeId: string | null;
+    resumeJobId?: string | null;
     volumes?: ConnectedVolume[];
     settings?: Settings | null;
     onDone: () => Promise<void> | void;
@@ -216,7 +218,13 @@
   });
 
   onMount(() => {
-    if (initialVolumeId) void load(initialVolumeId);
+    if (resumeJobId) {
+      // Finishing an earlier import: no new scan, straight to copying.
+      activeId = initialVolumeId;
+      jobId = resumeJobId;
+      step = 'copying';
+      void runJob(resumeJobId);
+    } else if (initialVolumeId) void load(initialVolumeId);
     else step = 'source';
   });
 
@@ -351,7 +359,10 @@
   }
 
   function resume() {
-    if (jobId && !jobBusy) void runJob(jobId);
+    if (jobBusy) return;
+    // Without a job the start itself failed, so start again.
+    if (jobId) void runJob(jobId);
+    else void startCopy();
   }
 
   async function undo() {
@@ -643,7 +654,15 @@
         {#if pauseInfo && pauseInfo.done > 0}
           <div class="callout ok">{t('wizard.alreadyDone', { count: photoCount(pauseInfo.done) })}</div>
         {/if}
-        {#if failureMessage && pauseInfo?.state !== 'paused_card' && pauseInfo?.state !== 'paused_drive' && pauseInfo?.state !== 'paused_full'}
+        {#if pauseInfo && pauseInfo.failed_files.length > 0}
+          <div class="callout err" role="alert" style="margin-top: 10px">
+            <strong>{t('wizard.notCopied', { n: pauseInfo.failed_files.length })}</strong>
+            <ul class="small">
+              {#each pauseInfo.failed_files.slice(0, 5) as name (name)}<li>{name}</li>{/each}
+            </ul>
+          </div>
+        {/if}
+        {#if failureMessage && failureMessage !== pausedBody() && pauseInfo?.state !== 'paused_card' && pauseInfo?.state !== 'paused_drive' && pauseInfo?.state !== 'paused_full'}
           <div class="callout err" style="margin-top: 10px">{failureMessage}</div>
         {/if}
         <div class="wizard-foot" style="padding-left: 0; padding-right: 0">

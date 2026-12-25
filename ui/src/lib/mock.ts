@@ -684,6 +684,10 @@ export function createMockBackend(): Backend {
       jobs.unshift(view);
       return { ...job };
     },
+    async unfinished_job() {
+      return null;
+    },
+    async abandon_job() {},
     async run_job(job_id): Promise<RunOutcome> {
       const view = jobs.find((j) => j.job.id === job_id);
       if (!view) throw new ApiError('job not found', 'not_found');
@@ -691,7 +695,7 @@ export function createMockBackend(): Backend {
       if (!sourceVol || !sourceVol.online) {
         view.job.state = 'paused_card';
         view.job.updated_at = nowIso();
-        const outcome: RunOutcome = { job: { ...view.job }, state: 'paused_card', done: view.items.filter((i) => i.state === 'done').length, skipped: view.items.filter((i) => i.state === 'skipped').length, failed: 0, remaining: view.items.filter((i) => i.state === 'pending').length, missing_volume: view.job.source_volume_id, error: null };
+        const outcome: RunOutcome = { job: { ...view.job }, state: 'paused_card', done: view.items.filter((i) => i.state === 'done').length, skipped: view.items.filter((i) => i.state === 'skipped').length, failed: 0, failed_files: [], remaining: view.items.filter((i) => i.state === 'pending').length, missing_volume: view.job.source_volume_id, error: null };
         return outcome;
       }
       const albumId = view.job.album_id;
@@ -707,7 +711,7 @@ export function createMockBackend(): Backend {
         const destVol = volumes.find((v) => v.volume.id === item.dest_volume_id);
         if (!destVol || !destVol.online) {
           view.job.state = 'paused_drive';
-          const outcome: RunOutcome = { job: { ...view.job }, state: 'paused_drive', done: view.items.filter((i) => i.state === 'done').length, skipped: view.items.filter((i) => i.state === 'skipped').length, failed: 0, remaining: view.items.filter((i) => i.state === 'pending').length, missing_volume: item.dest_volume_id, error: null };
+          const outcome: RunOutcome = { job: { ...view.job }, state: 'paused_drive', done: view.items.filter((i) => i.state === 'done').length, skipped: view.items.filter((i) => i.state === 'skipped').length, failed: 0, failed_files: [], remaining: view.items.filter((i) => i.state === 'pending').length, missing_volume: item.dest_volume_id, error: null };
           return outcome;
         }
         const card = (cardPhotos.get(item.source_volume_id!) ?? []).find((p) => p.rel_path === item.source_path);
@@ -747,7 +751,7 @@ export function createMockBackend(): Backend {
       view.job.updated_at = nowIso();
       addEvent('ingest_done', job_id, { job_id, copied: done, skipped, failed });
       logLine('INFO', `job ${job_id}: state=done done=${done} skipped=${skipped} failed=${failed}`);
-      return { job: { ...view.job }, state: 'done', done, skipped, failed, remaining: 0, missing_volume: null, error: null };
+      return { job: { ...view.job }, state: 'done', done, skipped, failed, failed_files: [], remaining: 0, missing_volume: null, error: null };
     },
     async job_view(job_id) {
       const view = jobs.find((j) => j.job.id === job_id);

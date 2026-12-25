@@ -14,7 +14,8 @@ use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
 use kiekbuddy_core::service::{
     CardScan, CleanupCheck, CleanupPhoto, CleanupReport, DuplicateGroup, FolderDrive,
-    FolderListing, ImagePlan, IngestPlan, JobProgress, JobView, LibraryOverview, THUMB_SIZE,
+    FolderListing, ImagePlan, IngestPlan, JobProgress, JobView, LibraryOverview, UnfinishedJob,
+    THUMB_SIZE,
 };
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
@@ -496,9 +497,11 @@ async fn start_ingest(
 async fn run_job(state: State<'_, Shared>, job_id: String) -> Result<RunOutcome, WireError> {
     let shared = state.inner().clone();
     let (db_path, roots) = {
-        let guard = shared
+        let mut guard = shared
             .lock()
             .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+        // Copy only to drives that are connected right now.
+        guard.svc.refresh_volumes().map_err(WireError::from)?;
         (guard.db_path.clone(), guard.svc.volume_roots())
     };
     tauri::async_runtime::spawn_blocking(move || -> Result<RunOutcome, WireError> {
@@ -511,6 +514,16 @@ async fn run_job(state: State<'_, Shared>, job_id: String) -> Result<RunOutcome,
     })
     .await
     .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn unfinished_job(state: State<'_, Shared>) -> Result<Option<UnfinishedJob>, WireError> {
+    run_blocking(&state, move |s| s.unfinished_job()).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn abandon_job(state: State<'_, Shared>, job_id: String) -> Result<(), WireError> {
+    run_blocking(&state, move |s| s.abandon_job(&job_id)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -828,14 +841,46 @@ async fn open_photo_external(state: State<'_, Shared>, photo_id: i64) -> Result<
     open_path_with_default_app(&path)
 }
 
+/// Open a file with its default app. No command shell is involved, so
+/// characters such as `&` in a file name are just part of the name.
+#[cfg(target_os = "windows")]
+fn shell_open(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    const SW_SHOWNORMAL: i32 = 1;
+    // SAFETY: `wide` is nul-terminated and outlives the call; the rest is null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Values up to 32 are error codes.
+    if result > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 fn open_path_with_default_app(path: &std::path::Path) -> Result<(), WireError> {
     #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new("cmd")
-        .arg("/C")
-        .arg("start")
-        .arg("")
-        .arg(path)
-        .spawn();
+    let spawned = shell_open(path);
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1079,6 +1124,8 @@ fn main() {
             plan_ingest,
             start_ingest,
             run_job,
+            unfinished_job,
+            abandon_job,
             job_view,
             job_progress,
             undo_job,

@@ -45,6 +45,53 @@ pub fn full_hash_file<P: AsRef<Path>>(path: P) -> io::Result<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+/// Hash a freshly written and synced file as it is stored on the drive, not as
+/// it still sits in the operating system's memory cache. Falls back to a normal
+/// read where the drive or system does not support that.
+pub fn full_hash_from_disk(path: &Path) -> io::Result<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let f = File::open(path)?;
+        // SAFETY: a plain advisory call on a file descriptor we own.
+        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(hash) = full_hash_unbuffered(path) {
+            return Ok(hash);
+        }
+    }
+    full_hash_file(path)
+}
+
+#[cfg(windows)]
+fn full_hash_unbuffered(path: &Path) -> io::Result<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+    // Unbuffered reads need a sector-aligned buffer and length.
+    const ALIGN: usize = 4096;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_NO_BUFFERING)
+        .open(path)?;
+    let size = f.metadata()?.len();
+    let mut raw = vec![0u8; READ_BUF + ALIGN];
+    let start = raw.as_ptr().align_offset(ALIGN);
+    let buf = &mut raw[start..start + READ_BUF];
+    let mut hasher = blake3::Hasher::new();
+    let mut done = 0u64;
+    while done < size {
+        let n = f.read(buf)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        hasher.update(&buf[..n]);
+        done += n as u64;
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
 /// Streaming hasher helper used by the copy engine while writing a file.
 pub struct StreamingHasher {
     hasher: blake3::Hasher,

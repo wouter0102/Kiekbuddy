@@ -30,8 +30,10 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -122,7 +124,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx --yes @tauri-apps/cli@^2 build
+        run: npx --yes @tauri-apps/cli@2.13.1 build
       - name: Collect unsigned installer + updater signature
         if: steps.signpath.outputs.enabled != 'true'
         shell: pwsh
@@ -153,7 +155,7 @@ jobs:
       - name: Build Windows app executable (unsigned, for SignPath)
         if: steps.signpath.outputs.enabled == 'true'
         working-directory: crates/kiekbuddy-desktop
-        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+        run: npx --yes @tauri-apps/cli@2.13.1 build --no-bundle
       - name: Stage app executable for SignPath
         if: steps.signpath.outputs.enabled == 'true'
         id: stage-app
@@ -185,7 +187,7 @@ jobs:
           retention-days: 1
       - name: Sign app executable with SignPath (approval 1 of 2)
         if: steps.signpath.outputs.enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ steps.signpath.outputs.organization-id }}
@@ -214,7 +216,7 @@ jobs:
         # Keep the signed executable byte-for-byte; the updater signature is
         # created over the signed installer below.
         run: >-
-          npx --yes @tauri-apps/cli@^2 bundle --ci --bundles nsis --no-sign --no-binary-patching
+          npx --yes @tauri-apps/cli@2.13.1 bundle --ci --bundles nsis --no-sign --no-binary-patching
           --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: Stage unsigned NSIS installer for SignPath
         if: steps.signpath.outputs.enabled == 'true'
@@ -252,7 +254,7 @@ jobs:
           retention-days: 1
       - name: Sign NSIS installer with SignPath (approval 2 of 2)
         if: steps.signpath.outputs.enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ steps.signpath.outputs.organization-id }}
@@ -287,7 +289,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $installer = Get-ChildItem "../../dist-windows" -Filter "*-setup.exe" -File | Select-Object -First 1
           if (-not $installer) { throw "No signed installer found in dist-windows" }
-          npx --yes @tauri-apps/cli@^2 signer sign --app-version "${{ steps.version.outputs.version }}" $installer.FullName
+          npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "${{ steps.version.outputs.version }}" $installer.FullName
           if ($LASTEXITCODE -ne 0) { throw "tauri signer sign failed" }
           if (-not (Test-Path "$($installer.FullName).sig")) { throw "Tauri updater signature was not created" }
       - name: Upload Windows artifacts
@@ -301,8 +303,10 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -324,11 +328,9 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx --yes @tauri-apps/cli@^2 build --bundles deb,rpm,appimage
-      - name: Collect packages, build thin system-WebKit AppImage and sign updater artifacts
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx --yes @tauri-apps/cli@2.13.1 build --bundles deb,rpm,appimage
+      # No signing key in this step: it runs a downloaded packaging tool.
+      - name: Collect packages and build thin system-WebKit AppImage
         run: |
           set -euo pipefail
           mkdir -p dist-linux
@@ -341,13 +343,22 @@ jobs:
           # Tauri's AppImage bundles Ubuntu 22.04's old WebKitGTK, which crashes
           # on newer distros (e.g. Fedora 44 COLRv1 emoji). Use system WebKit
           # like the DEB/RPM packages instead.
-          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          curl -fsSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage"
+          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  /tmp/appimagetool" | sha256sum --check
           chmod +x /tmp/appimagetool
           appimage="$(ls dist-linux/Kiekbuddy_*.AppImage | head -n1)"
           bash .github/scripts/make_thin_appimage.sh "$appimage" /tmp/appimagetool
           rm -f "$appimage.sig" dist-linux/*.deb.sig dist-linux/*.rpm.sig
+      - name: Sign updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./crates/kiekbuddy-desktop/tauri.conf.json").version')"
+          appimage="$(ls dist-linux/Kiekbuddy_*.AppImage | head -n1)"
           for artifact in "$appimage" dist-linux/Kiekbuddy_*.deb dist-linux/Kiekbuddy-*.rpm; do
-            npx --yes @tauri-apps/cli@^2 signer sign --app-version "$version" "$artifact"
+            npx --yes @tauri-apps/cli@2.13.1 signer sign --app-version "$version" "$artifact"
           done
           echo "--- collected ---"
           ls -la dist-linux

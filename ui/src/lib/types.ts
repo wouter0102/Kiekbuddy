@@ -327,6 +327,7 @@ export interface JobView {
 }
 
 export interface RunOutcome {
+  failed_files: string[];
   job: Job;
   state: string;
   done: number;
@@ -398,6 +399,12 @@ export class ApiError extends Error {
 }
 
 /** The backend contract: implemented by Tauri invoke and by the browser mock. */
+export interface UnfinishedJob {
+  job: Job;
+  copied: number;
+  left: number;
+}
+
 export interface Backend {
   app_overview(): Promise<LibraryOverview>;
   refresh_volumes(): Promise<ConnectedVolume[]>;
@@ -422,6 +429,8 @@ export interface Backend {
   plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null, destination_folder?: string | null): Promise<IngestPlan>;
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null, destination_folder?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;
+  unfinished_job(): Promise<UnfinishedJob | null>;
+  abandon_job(job_id: string): Promise<void>;
   job_view(job_id: string): Promise<JobView>;
   job_progress(job_id: string): Promise<JobProgress>;
   undo_job(job_id: string): Promise<UndoReport>;

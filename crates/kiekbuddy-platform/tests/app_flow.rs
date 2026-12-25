@@ -1370,3 +1370,117 @@ fn a_thrown_away_file_never_counts_as_a_saved_copy() {
     assert!(report.removed.is_empty());
     assert!(env.card_dir.join(DUP).is_file());
 }
+
+// --- Saving reliably --------------------------------------------------------
+
+/// Start an import of two card photos to drive B.
+fn start_two(env: &mut Env) -> String {
+    approve_plan(env);
+    let selected = vec![
+        "DCIM/100CANON/IMG_2025.JPG".to_string(),
+        "DCIM/100CANON/geen_datum.png".to_string(),
+    ];
+    env.svc
+        .start_ingest_to("fake:card", Some(&selected), None, Some("fake:B"), &[])
+        .unwrap()
+        .id
+}
+
+#[test]
+fn one_bad_file_does_not_block_the_others() {
+    let mut env = build_env();
+    let job = start_two(&mut env);
+    let first = env.svc.job_items(&job).unwrap()[0].source_path.clone();
+    let bytes = fs::read(env.card_dir.join(&first)).unwrap();
+    fs::remove_file(env.card_dir.join(&first)).unwrap();
+
+    let out = env.svc.run_job(&job).unwrap();
+    assert_eq!((out.done, out.failed, out.remaining), (1, 1, 0));
+    assert_eq!(out.failed_files, vec![first.clone()]);
+    assert_eq!(env.svc.unfinished_job().unwrap().unwrap().left, 1);
+
+    fs::write(env.card_dir.join(&first), bytes).unwrap();
+    assert_eq!(env.svc.run_job(&job).unwrap().state, "done");
+    assert!(env.svc.unfinished_job().unwrap().is_none());
+}
+
+#[test]
+fn a_folder_left_behind_by_an_unplugged_drive_gets_nothing() {
+    let mut env = build_env();
+    let job = start_two(&mut env);
+    let drive = env.drive_b.clone();
+    let away = drive.with_file_name("unplugged");
+    let roots = env.svc.volume_roots();
+    let mut swapped = false;
+    let out = kiekbuddy_core::copy::run_job(
+        &env.svc.store,
+        &job,
+        &|id| roots.get(id).cloned(),
+        &mut |_, _, _| {
+            if !swapped {
+                swapped = true;
+                fs::rename(&drive, &away).unwrap();
+                fs::create_dir(&drive).unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(out.state, "paused_drive");
+    assert_eq!(fs::read_dir(&drive).unwrap().count(), 0);
+}
+
+#[test]
+fn an_unwanted_unfinished_import_can_be_dismissed() {
+    let mut env = build_env();
+    let job = start_two(&mut env);
+    env.svc
+        .store
+        .set_job_state(&job, "paused_error", false)
+        .unwrap();
+    env.svc.abandon_job(&job).unwrap();
+    assert!(env.svc.unfinished_job().unwrap().is_none());
+    assert!(env.svc.run_job(&job).is_err());
+}
+
+#[test]
+fn a_typed_folder_is_cleaned_and_cannot_leave_the_drive() {
+    let mut env = build_env();
+    approve_plan(&mut env);
+    let selected = vec!["DCIM/100CANON/IMG_2025.JPG".to_string()];
+    let job = env
+        .svc
+        .start_ingest_to_folder(
+            "fake:card",
+            Some(&selected),
+            None,
+            Some("fake:B"),
+            Some("Foto's / Vakantie 2026 /"),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        env.svc.job_items(&job.id).unwrap()[0].dest_path.as_deref(),
+        Some("Foto's/Vakantie 2026/IMG_2025.JPG")
+    );
+    assert!(env
+        .svc
+        .plan_ingest_to_folder(
+            "fake:card",
+            None,
+            None,
+            Some("fake:B"),
+            Some("../elsewhere")
+        )
+        .is_err());
+}
+
+#[test]
+fn card_images_cannot_read_other_files() {
+    let env = build_env();
+    fs::write(env.card_dir.join("secret.txt"), "x").unwrap();
+    assert!(env.svc.card_photo_bytes("fake:card", "secret.txt").is_err());
+    assert!(env
+        .svc
+        .card_thumbnail_bytes("fake:card", "secret.txt", 320)
+        .is_err());
+}

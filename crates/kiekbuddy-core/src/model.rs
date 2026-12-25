@@ -250,6 +250,7 @@ pub mod job_state {
     pub const PAUSED_ERROR: &str = "paused_error";
     pub const FAILED: &str = "failed";
     pub const UNDONE: &str = "undone";
+    pub const ABANDONED: &str = "abandoned";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
