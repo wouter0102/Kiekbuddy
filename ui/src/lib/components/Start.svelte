@@ -22,10 +22,10 @@
 </script>
 
 <div class="start-screen">
-  <button type="button" class="back-link start-settings" onclick={onSettings}><Icon name="settings" /> {t('app.nav.settings')}</button>
-  <div class="row">
+  <header class="row">
+    <button type="button" class="back-link start-settings" onclick={onSettings}><Icon name="settings" /> {t('app.nav.settings')}</button>
     <span class="brand" aria-label="Kiekbuddy"><span class="brand-mark" aria-hidden="true"><Icon name="photos" size={22} /></span><span>Kiekbuddy</span></span>
-  </div>
+  </header>
   <main class="start-main">
     <div class="start-kicker">{t('start.kicker')}</div>
     <h1>{t('start.title')}</h1>

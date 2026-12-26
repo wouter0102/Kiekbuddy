@@ -33,6 +33,7 @@ pub mod pathing;
 pub mod planner;
 pub mod platform;
 pub mod service;
+pub mod task;
 pub mod testutil;
 pub mod video;
 pub mod viewer;

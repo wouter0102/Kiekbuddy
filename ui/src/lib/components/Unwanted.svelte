@@ -177,7 +177,7 @@
   </div>
 
   {#if shown.length === 0}
-    <div class="empty"><h3>{t('cleanup.emptyFilter')}</h3></div>
+    <div class="empty"><h2>{t('cleanup.emptyFilter')}</h2></div>
   {/if}
   {#each groups.slice(0, dayPages * DAYS_PER_PAGE) as [key, list] (`${groupBy}:${key}`)}
     {@const limit = perDay[`${groupBy}:${key}`] ?? FIRST}

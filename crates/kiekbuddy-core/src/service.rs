@@ -272,6 +272,8 @@ pub struct AppService {
     cache_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     cache_bytes_known: std::sync::Arc<std::sync::atomic::AtomicBool>,
     cache_pruning: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Progress of the running check, shared with the workers.
+    pub task: std::sync::Arc<crate::task::TaskProgress>,
     /// Last volume summary written to the log (polling is quiet when unchanged).
     last_volume_summary: Option<String>,
 }
@@ -385,6 +387,7 @@ impl AppService {
             cache_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cache_bytes_known: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             cache_pruning: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            task: Default::default(),
             last_volume_summary: None,
         }
     }
@@ -395,6 +398,7 @@ impl AppService {
     pub fn worker(&self, store: Store) -> AppService {
         let mut worker = AppService::new(store, self.platform.clone(), self.cache_dir.clone());
         worker.roots = self.roots.clone();
+        worker.task = self.task.clone();
         worker.card_like = self.card_like.clone();
         worker.card_scan_cache = self.card_scan_cache.clone();
         worker.cache_bytes = self.cache_bytes.clone();
@@ -2324,11 +2328,17 @@ impl AppService {
         volume_id: &str,
         rel_paths: &[String],
     ) -> CoreResult<Vec<CleanupCheck>> {
+        let ticket = self.task.start();
+        self.task.expect(rel_paths.len());
         let root = self.cleanup_root(volume_id)?;
         let mut out = Vec::new();
         for rel in rel_paths {
+            if self.task.stopped(ticket) {
+                return Err(stopped());
+            }
             let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
             out.push(self.cleanup_check_one(volume_id, &root, rel, name));
+            self.task.step();
         }
         Ok(out)
     }
@@ -2340,10 +2350,22 @@ impl AppService {
         volume_id: &str,
         rel_paths: &[String],
     ) -> CoreResult<CleanupReport> {
+        let ticket = self.task.start();
+        self.task.expect(rel_paths.len());
         let root = self.cleanup_root(volume_id)?;
         let mut report = CleanupReport::default();
         for rel in rel_paths {
             let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
+            if self.task.stopped(ticket) {
+                report.kept.push(CleanupCheck {
+                    rel_path: rel.clone(),
+                    filename: name.to_string(),
+                    ok: false,
+                    reason: "stopped".into(),
+                });
+                continue;
+            }
+            self.task.step();
             let check = self.cleanup_check_one(volume_id, &root, rel, name);
             if !check.ok {
                 report.kept.push(check);
@@ -2543,6 +2565,7 @@ impl AppService {
 
     /// Find files on a card/drive that are byte-identical to each other.
     pub fn duplicates_scan(&self, volume_id: &str) -> CoreResult<Vec<DuplicateGroup>> {
+        let ticket = self.task.start();
         let root = self.cleanup_root(volume_id)?;
         let indexed = self.store.list_photos(&PhotoFilter {
             volume_id: Some(volume_id.to_string()),
@@ -2589,6 +2612,8 @@ impl AppService {
                 .or_default()
                 .push((rel, name, taken, size));
         }
+        self.task
+            .expect(by_key.values().map(Vec::len).filter(|n| *n > 1).sum());
         let mut groups: Vec<DuplicateGroup> = Vec::new();
         for (_, photos) in by_key {
             if photos.len() < 2 {
@@ -2596,6 +2621,10 @@ impl AppService {
             }
             let mut by_hash: HashMap<String, Vec<DuplicateCopy>> = HashMap::new();
             for (rel, name, taken, size) in photos {
+                if self.task.stopped(ticket) {
+                    return Err(stopped());
+                }
+                self.task.step();
                 let Some(abs) = pathing::safe_join_rel(&root, &rel) else {
                     continue;
                 };
@@ -3052,4 +3081,7 @@ impl AppService {
     pub fn abs_path(root: &Path, rel: &str) -> PathBuf {
         pathing::join_rel(root, rel)
     }
+}
+fn stopped() -> CoreError {
+    CoreError::InvalidInput("stopped".to_string())
 }

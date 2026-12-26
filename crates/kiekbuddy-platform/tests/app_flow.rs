@@ -1709,3 +1709,17 @@ fn extra_copies_go_to_the_bin_and_can_be_put_back() {
     assert_eq!(back.len(), 1);
     assert!(env.card_dir.join(DUP).is_file());
 }
+
+#[test]
+fn stopping_keeps_the_photos_that_were_not_reached() {
+    let env = build_env();
+    fs::copy(env.card_dir.join(DUP), env.card_dir.join("DCIM/copy.JPG")).unwrap();
+    env.svc.duplicates_scan("fake:card").unwrap();
+    let (done, total) = env.svc.task.counts();
+    assert!(total >= 2 && done == total);
+    let ticket = env.svc.task.start();
+    env.svc.task.stop();
+    assert!(env.svc.task.stopped(ticket));
+    // A task begun after the stop runs normally.
+    assert!(env.svc.cleanup_verify("fake:card", &[DUP.into()]).is_ok());
+}

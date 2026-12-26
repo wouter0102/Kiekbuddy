@@ -686,6 +686,10 @@ export function createMockBackend(): Backend {
       jobs.unshift(view);
       return { ...job };
     },
+    async task_progress() {
+      return [0, 0];
+    },
+    async task_stop() {},
     async has_bin(volume_id) {
       return volume_id !== 'fake:card';
     },

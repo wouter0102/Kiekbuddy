@@ -58,6 +58,8 @@ export async function getBackend(): Promise<Backend> {
       unfinished_job: () => call('unfinished_job'),
       show_in_folder: (photo_id: number) => call('show_in_folder', { photo_id }),
       pictures_folder: () => call('pictures_folder'),
+      task_progress: () => call('task_progress'),
+      task_stop: () => call('task_stop'),
       has_bin: (volume_id: string) => call('has_bin', { volume_id }),
       delete_overview: (volume_id: string) => call('delete_overview', { volume_id }),
       delete_files: (volume_id: string, rel_paths: string[], permanent: boolean) => call('delete_files', { volume_id, rel_paths, permanent }),

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keepFocus } from './lib/focus';
   import Icon from './lib/components/Icon.svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { getBackend, isTauri } from './lib/api';
@@ -54,6 +55,8 @@
   let updateKickoff: ReturnType<typeof setTimeout> | null = null;
   let updateTimer: ReturnType<typeof setInterval> | null = null;
   let unlistenScan: (() => void) | null = null;
+
+  onMount(() => keepFocus());
 
   onMount(async () => {
     try {

@@ -434,6 +434,20 @@ async fn cleanup_remove(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn task_progress(state: State<'_, Shared>) -> Result<(usize, usize), WireError> {
+    run_blocking(&state, |s| Ok(s.task.counts())).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn task_stop(state: State<'_, Shared>) -> Result<(), WireError> {
+    run_blocking(&state, |s| {
+        s.task.stop();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn has_bin(state: State<'_, Shared>, volume_id: String) -> Result<bool, WireError> {
     run_blocking(&state, move |s| s.has_bin(&volume_id)).await
 }
@@ -1221,6 +1235,8 @@ fn main() {
             run_job,
             unfinished_job,
             abandon_job,
+            task_progress,
+            task_stop,
             has_bin,
             delete_overview,
             delete_files,

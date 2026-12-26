@@ -434,6 +434,9 @@ export interface Backend {
   show_in_folder(photo_id: number): Promise<void>;
   pictures_folder(): Promise<[string, string] | null>;
   has_bin(volume_id: string): Promise<boolean>;
+  /** Files handled and in total (0 while counting) of the running check. */
+  task_progress(): Promise<[number, number]>;
+  task_stop(): Promise<void>;
   delete_overview(volume_id: string): Promise<DeleteOverview>;
   delete_files(volume_id: string, rel_paths: string[], permanent: boolean): Promise<DeleteReport>;
   restore_deleted(volume_id: string, rel_paths: string[]): Promise<string[]>;

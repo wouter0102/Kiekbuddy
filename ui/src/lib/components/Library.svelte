@@ -613,10 +613,10 @@
     {:else if items.length === 0}
       <div class="empty">
         {#if activeFilterCount > 0}
-          <h3>{t('library.noPhotosFound')}</h3>
+          <h2>{t('library.noPhotosFound')}</h2>
           <button class="btn btn-secondary" onclick={clearFilters}>{t('library.clearFilters')}</button>
         {:else}
-          <h3>{t('library.emptyLibrary')}</h3>
+          <h2>{t('library.emptyLibrary')}</h2>
           <p>{t('library.addPhotosNote')}</p>
           <button class="btn btn-primary btn-lg" onclick={onAddPhotos}>{t('library.addPhotos')}</button>
         {/if}
@@ -627,7 +627,7 @@
           {#each visibleBlocks as b (b.key)}
             {#if b.kind === 'header'}
               <div class="vblock vhead" style={`top: ${b.top}px; height: ${b.height}px; padding-top: ${b.extra}px`}>
-                <h3 class="vhead-title">{b.label} <span class="date-count">{b.count}</span></h3>
+                <h2 class="vhead-title">{b.label} <span class="date-count">{b.count}</span></h2>
               </div>
             {:else}
               <div

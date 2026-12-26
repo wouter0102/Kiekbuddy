@@ -47,6 +47,7 @@ p { margin: 0 0 0.8em; }
 a { color: var(--primary); }
 button { font: inherit; color: inherit; }
 img { max-width: 100%; display: block; }
+h1:focus, h2:focus { outline: none; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
 ::selection { background: #cfe3e2; }
 
@@ -194,7 +195,7 @@ img { max-width: 100%; display: block; }
 .photo-tile .badge { position: absolute; left: 8px; bottom: 8px; }
 .photo-tile .gps-dot { position: absolute; right: 8px; top: 8px; background: rgba(19, 23, 26, 0.72); color: #fff; border-radius: 999px; padding: 3px 9px; font-size: 13px; font-weight: 600; }
 .empty { padding: 36px 24px; text-align: center; color: var(--muted); border: 2px dashed var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
-.empty h3 { color: var(--ink); }
+.empty h2 { color: var(--ink); font-size: 20px; }
 
 /* ---------- Drives / settings tables ---------- */
 .drive-row { display: grid; grid-template-columns: 54px 1.4fr 1fr 1fr auto; gap: 14px; align-items: center; padding: 14px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-soft); }

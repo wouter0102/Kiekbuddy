@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Unwanted from './Unwanted.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
   import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DeleteRequest, DuplicateGroup } from '../types';
   import CardThumb from './CardThumb.svelte';
+  import CheckProgress from './CheckProgress.svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import { formatDate, photoCount } from '../format';
   import { t, localizeError } from '../i18n.svelte';
@@ -68,6 +70,20 @@
   const eligibleCount = $derived(checks.filter((c) => c.ok).length);
   const dayOf = (taken: string | null | undefined) => (taken ? formatDate(taken.slice(0, 10)) : t('common.unknownDate'));
 
+  // Which check is the current one; an older answer is ignored.
+  let dupRun = 0;
+  let verifyRun = 0;
+  let stopping = $state(false);
+  /** Leaving a screen ends its check, so it does not keep the drive busy. */
+  function stopChecks() {
+    if (!loading && !verifyBusy) return;
+    void backend.task_stop();
+    dupRun++;
+    verifyRun++;
+    loading = false;
+    verifyBusy = false;
+  }
+  onDestroy(stopChecks);
   async function startDuplicates(id: string) {
     const same = loadedDupVolumeId === id && dupGroups.length > 0;
     step = 'duplicates';
@@ -82,11 +98,13 @@
     loading = true;
     error = null;
     const id = volumeId;
+    const run = ++dupRun;
     dupGroups = [];
     try {
       hasBin = await backend.has_bin(id);
+      if (run !== dupRun) return;
       const found = await backend.duplicates_scan(id);
-      if (id !== volumeId) return;
+      if (run !== dupRun || id !== volumeId) return;
       dupGroups = found;
       loadedDupVolumeId = id;
       const keep: Record<string, string> = {};
@@ -99,9 +117,9 @@
       dupKeep = keep;
       dupIncluded = inc;
     } catch (e) {
-      if (id === volumeId) error = errorMessage(e);
+      if (run === dupRun) error = errorMessage(e);
     } finally {
-      if (id === volumeId) loading = false;
+      if (run === dupRun) loading = false;
     }
   }
   async function onHubContinue() {
@@ -134,19 +152,24 @@
     verifyDone = false;
     checks = [];
     error = null;
+    const run = ++verifyRun;
     try {
-      checks = await backend.cleanup_verify(volumeId, [...selected]);
+      const found = await backend.cleanup_verify(volumeId, [...selected]);
+      if (run === verifyRun) checks = found;
     } catch (e) {
-      error = errorMessage(e);
+      if (run === verifyRun) error = errorMessage(e);
     } finally {
-      verifyBusy = false;
-      verifyDone = true;
+      if (run === verifyRun) {
+        verifyBusy = false;
+        verifyDone = true;
+      }
     }
   }
   async function confirmRemove() {
     if (!volumeId) return;
     step = 'working';
     workLabel = t('cleanup.workingRemove');
+    stopping = false;
     error = null;
     try {
       report = await backend.cleanup_remove(volumeId, [...selected]);
@@ -246,14 +269,14 @@
 </script>
 
 <div class="screen cleanup-screen">
-  <main class="main" style="max-width: 1140px">
+  <div class="main" style="max-width: 1140px">
     {#if error}<div class="callout err" role="alert" style="margin-bottom: 16px">{error}</div>{/if}
 
     {#if step === 'hub'}
       <div class="start-kicker">{t('cleanup.kicker')}</div>
       <h1 style="font-size: 38px">{t('cleanup.hubTitle')}</h1>
       <p class="muted">{t('cleanup.hubSub')}</p>
-      <h3 style="margin-top: 26px">{t('cleanup.chooseDevice')}</h3>
+      <h2 style="margin-top: 26px; font-size: 20px">{t('cleanup.chooseDevice')}</h2>
       <div class="cleanup-grid2">
         {#each online as v (v.volume.id)}
           {@const name = v.volume.worker_name ?? v.volume.label ?? v.volume.id}
@@ -270,7 +293,7 @@
       </div>
       {#if online.length === 0}<div class="callout warn">{t('cleanup.noDrives')}</div>{/if}
       {#if volume}
-        <h3 style="margin-top: 26px">{t('cleanup.chooseAction')}</h3>
+        <h2 style="margin-top: 26px; font-size: 20px">{t('cleanup.chooseAction')}</h2>
         <div class="stack">
           {#each [['remove', 'select', t('cleanup.actionRemove'), t('cleanup.actionRemoveSub')], ['unwanted', 'trash', t('cleanup.actionUnwanted'), t('cleanup.actionUnwantedSub')], ['duplicates', 'copy', t('cleanup.actionDup'), t('cleanup.actionDupSub')]] as [key, icon, name, sub] (key)}
             <button type="button" class="cleanup-card" class:selected={driveAction === key} aria-pressed={driveAction === key} onclick={() => (driveAction = key as typeof driveAction)}>
@@ -290,11 +313,11 @@
       </div>
 
     {:else if step === 'review'}
-      <button type="button" class="back-link" onclick={() => (step = 'select')}><Icon name="back" /> {t('cleanup.back')}</button>
+      <button type="button" class="back-link" onclick={() => { stopChecks(); step = 'select'; }}><Icon name="back" /> {t('cleanup.back')}</button>
       <h1>{t('cleanup.reviewTitle')}</h1>
       <p class="muted"><strong>{isDrive ? t('cleanup.reviewLineDrive', { count: photoCount(selectedCount) }) : t('cleanup.reviewLine', { count: photoCount(selectedCount) })}</strong> {isDrive ? t('cleanup.reviewStayDrive', { n: stayCount }) : t('cleanup.reviewStay', { n: stayCount })}</p>
       {#if verifyBusy}
-        <div class="card card-flat cleanup-verify"><span class="spinner"></span> <span>{t('cleanup.checking')}</span></div>
+        <CheckProgress {backend} label={t('cleanup.checking')} />
       {:else if verifyDone}
         <div class="summary-box" style="display:flex;gap:0;background:var(--surface-2);border:1px solid var(--border);border-radius:16px;padding:16px 0;margin:18px 0">
           <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--danger)">{eligibleCount}</div><div class="small muted">{isDrive ? t('cleanup.removeTheseDrive') : t('cleanup.removeThese')}</div></div>
@@ -323,9 +346,9 @@
 
     {:else if step === 'working'}
       <div class="center" style="padding: 50px 0">
-        <span class="spinner" style="width: 34px; height: 34px"></span>
-        <h2 style="margin-top: 16px">{workLabel}</h2>
+        <CheckProgress {backend} label={stopping ? t('cleanup.stopping') : workLabel} />
         <p class="muted">{t('cleanup.keepConnected')}</p>
+        <button type="button" class="btn btn-secondary btn-lg" disabled={stopping} onclick={() => { stopping = true; void backend.task_stop(); }}>{t('cleanup.stop')}</button>
       </div>
 
     {:else if step === 'done'}
@@ -341,11 +364,11 @@
       </div>
 
     {:else if step === 'duplicates'}
-      <button type="button" class="back-link" onclick={() => (step = 'hub')}><Icon name="back" /> {t('cleanup.back')}</button>
+      <button type="button" class="back-link" onclick={() => { stopChecks(); step = 'hub'; }}><Icon name="back" /> {t('cleanup.back')}</button>
       <div class="start-kicker">{t('cleanup.dupKicker')}</div>
       <h1>{loading ? t('cleanup.scanningDup') : error && dupGroups.length === 0 ? t('cleanup.dupFailed') : dupGroups.length === 0 ? t('cleanup.noDup') : t('cleanup.dupFound', { n: dupGroups.reduce((s, g) => s + g.copies.length - 1, 0) })}</h1>
       {#if dupInfo}<div class="callout info" style="margin-bottom: 12px">{dupInfo}</div>{/if}
-      {#if loading}<div class="empty"><span class="spinner"></span></div>
+      {#if loading}<CheckProgress {backend} label={t('cleanup.scanningDup')} titled />
       {:else if error && dupGroups.length === 0}
         <div class="empty"><button type="button" class="btn btn-primary" onclick={loadDuplicates}>{t('common.retry')}</button></div>
       {:else if dupGroups.length > 0}
@@ -423,7 +446,7 @@
         </div>
       {/key}
     {/if}
-  </main>
+  </div>
   {#if previewPhoto}
     {@const p = previewPhoto}
     <PhotoPreview {backend} volumeId={volumeId ?? ''} photo={p} chosen={selected.has(p.rel_path)} chooseLabel={t('cleanup.previewSelect')} unchooseLabel={t('cleanup.previewUnselect')} onToggle={() => toggle(p.rel_path)} onClose={() => (previewPhoto = null)} />
