@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   // One screen to bring an existing collection in: where are the photos, all of
   // it or some folders, done. Nothing on the drive is changed.
   import { onMount } from 'svelte';
@@ -76,7 +77,7 @@
 
 <div class="add-photos">
   {#if phase === 'choose'}
-    <button type="button" class="back-link" onclick={() => (drive ? (drive = null) : onBack())}>← {t('cleanup.back')}</button>
+    <button type="button" class="back-link" onclick={() => (drive ? (drive = null) : onBack())}><Icon name="back" /> {t('cleanup.back')}</button>
     <h1>{t('add.title')}</h1>
     <p class="muted">{t('library.addPhotosNote')}</p>
     {#if failure}<div class="callout err" role="alert">{failure}</div>{/if}

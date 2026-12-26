@@ -3,7 +3,7 @@
   import { formatGB, volumeDisplayName, volumeLabel, folderExample } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t } from '../i18n.svelte';
-  import AppIcon from './AppIcon.svelte';
+  import Icon from './Icon.svelte';
 
   let {
     backend,
@@ -79,7 +79,7 @@
       {@const lbl = volumeLabel(cv.volume)}
       {@const usedPct = cv.volume.capacity_bytes > 0 ? Math.min(100, Math.round(((cv.volume.capacity_bytes - cv.volume.free_bytes) / cv.volume.capacity_bytes) * 100)) : 0}
       <div class="drive-row" class:offline-row={!cv.online}>
-        <div class="drive-key" class:offline={!cv.online} aria-hidden="true">{#if d}{d.key}{:else}<AppIcon name={cv.looks_like_card ? 'card' : 'drive'} size={24} />{/if}</div>
+        <div class="drive-key" class:offline={!cv.online} aria-hidden="true">{#if d}{d.key}{:else}<Icon name={cv.looks_like_card ? 'card' : 'drive'} size={24} />{/if}</div>
         <div>
           <div class="strong" style="font-size: 19px">{name}</div>
           <div class="small muted">

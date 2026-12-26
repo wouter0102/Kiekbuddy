@@ -3,7 +3,7 @@
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
-  import AppIcon from './AppIcon.svelte';
+  import Icon from './Icon.svelte';
   import { formatDate, formatMonth, formatMonthShort, photoCount, volumeDisplayName } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, getLocale } from '../i18n.svelte';
@@ -497,7 +497,7 @@
 {#if overview}
   {#if cardVol && showCardStrip}
     <div class="card-strip" role="status">
-      <span aria-hidden="true" class="strip-icon"><AppIcon name="card" size={26} /></span>
+      <span aria-hidden="true" class="strip-icon"><Icon name="card" size={26} /></span>
       <strong class="grow">{t('library.cardIn', { name: volumeDisplayName(cardVol.volume, t('common.driveFallback')) })}</strong>
       <button class="btn btn-primary" onclick={() => onOpenWizard(cardVol!.volume.id)}>{t('library.cardSave')}</button>
       <button class="btn btn-ghost" onclick={() => (dismissedCard = cardVol!.volume.id)}>{t('common.notNow')}</button>
@@ -522,10 +522,10 @@
       <input class="input search-box" type="search" placeholder={t('library.searchPlaceholder')} aria-label={t('library.searchAria')} bind:value={search} />
       <button class="chip" class:active={!unknownDate && year === null && month === null && day === null && volumeId === null} onclick={() => { year = null; month = null; day = null; unknownDate = false; volumeId = null; datePickerOpen = false; }}>{t('library.filterAll')}</button>
       <button class="chip date-jump" class:active={!unknownDate && (year !== null || month !== null || day !== null)} aria-expanded={datePickerOpen} onclick={toggleDatePicker}>
-        📅 {dateButtonLabel}
+        <Icon name="calendar" /> {dateButtonLabel}
       </button>
-      <button class="chip" onclick={enterFolders}>📁 {t('library.browseFolders')}</button>
-      <button class="chip" onclick={choosePhotosToDelete}>🗑 {t('library.choosePhotosToDelete')}</button>
+      <button class="chip" onclick={enterFolders}><Icon name="folder" /> {t('library.browseFolders')}</button>
+      <button class="chip" onclick={choosePhotosToDelete}><Icon name="trash" /> {t('library.choosePhotosToDelete')}</button>
       <button class="chip" class:active={unknownDate} onclick={() => { unknownDate = !unknownDate; year = null; month = null; day = null; datePickerOpen = false; }}>{t('common.unknownDate')} <span class="count">{overview.unknown_date_count}</span></button>
       <select class="select" style="width:auto; min-width:160px" aria-label={t('library.filterDriveAria')} bind:value={volumeId}>
         <option value={null}>{t('library.allDrives')}</option>
@@ -538,8 +538,8 @@
     {#if datePickerOpen}
       <div class="card card-flat date-panel" role="group" aria-label={t('library.datePickerAria')}>
         <div class="row between wrap" style="align-items: center; gap: 10px">
-          <strong>📅 {t('library.findByDate')}</strong>
-          <button class="btn btn-ghost btn-sm" onclick={() => (datePickerOpen = false)} aria-label={t('common.close')}>×</button>
+          <strong><Icon name="calendar" /> {t('library.findByDate')}</strong>
+          <button class="btn btn-ghost btn-sm" onclick={() => (datePickerOpen = false)} aria-label={t('common.close')}><Icon name="close" /></button>
         </div>
         <div class="date-controls">
           <label class="field date-year">

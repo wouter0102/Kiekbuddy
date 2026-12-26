@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon, { type IconName } from './Icon.svelte';
   import { onMount } from 'svelte';
   import type { Backend, EventItem } from '../types';
   import { toast, errorMessage } from '../state/toasts.svelte';
@@ -37,7 +38,7 @@
     return photoCount(n);
   }
 
-  function describe(ev: EventItem): { icon: string; text: string } | null {
+  function describe(ev: EventItem): { icon: IconName; text: string } | null {
     const p = parse(ev.payload_json);
     switch (ev.event_type) {
       case 'ingest_done': {
@@ -47,32 +48,32 @@
         let text = t('history.ingestCopied', { count: count(copied) });
         if (skipped > 0) text += t('history.skipped', { n: skipped });
         if (failed > 0) text += t('history.failed', { n: failed });
-        return { icon: '📥', text: text + '.' };
+        return { icon: 'saved', text: text + '.' };
       }
       case 'undo_done': {
         const removed = Number(p.removed ?? 0);
-        return { icon: '↩', text: t('history.undoDone', { count: count(removed) }) };
+        return { icon: 'undo', text: t('history.undoDone', { count: count(removed) }) };
       }
       case 'index_done': {
         const n = Number(p.photos ?? 0);
-        return { icon: '🔎', text: t('history.indexDone', { count: count(n) }) };
+        return { icon: 'search', text: t('history.indexDone', { count: count(n) }) };
       }
       case 'ejected':
-        return { icon: '⏏', text: t('history.ejected') };
+        return { icon: 'eject', text: t('history.ejected') };
       case 'plan_approved':
-        return { icon: '🗂', text: t('history.planApproved') };
+        return { icon: 'plan', text: t('history.planApproved') };
       case 'album_created':
-        return { icon: '📁', text: t('history.mapCreated', { name: typeof p.name === 'string' ? `: ‘${p.name}’` : '' }) };
+        return { icon: 'folder', text: t('history.mapCreated', { name: typeof p.name === 'string' ? `: ‘${p.name}’` : '' }) };
       case 'question_asked':
-        return { icon: '❓', text: t('history.questionAsked') };
+        return { icon: 'question', text: t('history.questionAsked') };
       case 'question_resolved':
-        return { icon: '✅', text: t('history.questionResolved') };
+        return { icon: 'done', text: t('history.questionResolved') };
       case 'pin_changed':
-        return { icon: '🔒', text: t('history.pinChanged') };
+        return { icon: 'lock', text: t('history.pinChanged') };
       case 'settings_saved':
         return null;
       default:
-        return { icon: '•', text: ev.event_type.replace(/_/g, ' ') };
+        return { icon: 'done', text: ev.event_type.replace(/_/g, ' ') };
     }
   }
 
@@ -91,11 +92,11 @@
   let rows = $derived(
     events
       .map((e) => ({ ev: e, desc: describe(e) }))
-      .filter((r): r is { ev: EventItem; desc: { icon: string; text: string } } => r.desc !== null)
+      .filter((r): r is { ev: EventItem; desc: { icon: IconName; text: string } } => r.desc !== null)
   );
 
   let grouped = $derived.by(() => {
-    const map = new Map<string, { ev: EventItem; desc: { icon: string; text: string } }[]>();
+    const map = new Map<string, { ev: EventItem; desc: { icon: IconName; text: string } }[]>();
     for (const r of rows) {
       const day = dayOf(r.ev.created_at) || t('history.unknownDay');
       const list = map.get(day) ?? [];
@@ -130,7 +131,7 @@
       <ul class="list-reset">
         {#each list as r (r.ev.id)}
           <li class="event-row">
-            <span class="event-icon" aria-hidden="true">{r.desc.icon}</span>
+            <span class="event-icon" aria-hidden="true"><Icon name={r.desc.icon} /></span>
             <span class="grow">{r.desc.text}</span>
             <span class="small muted time">{timeOf(r.ev.created_at)}</span>
           </li>

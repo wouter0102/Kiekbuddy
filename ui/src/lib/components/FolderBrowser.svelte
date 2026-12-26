@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onMount, tick } from 'svelte';
   import type { Backend, FolderDrive, FolderListing, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
@@ -205,7 +206,7 @@
 </script>
 
 <section class="stack" aria-label={t('library.foldersTitle')}>
-  <div><button type="button" class="back-link" onclick={onBack}>← {t('library.backToDates')}</button></div>
+  <div><button type="button" class="back-link" onclick={onBack}><Icon name="back" /> {t('library.backToDates')}</button></div>
   <h1 style="margin: 0">{t('library.foldersTitle')}</h1>
   <p class="muted" style="margin: 0">{t('library.foldersIntro')}</p>
 
@@ -220,7 +221,7 @@
     <div class="folder-list">
       {#each drives as d (d.volume_id)}
         <button class="folder-row" onclick={() => openDrive(d.volume_id)}>
-          <span class="folder-icon" aria-hidden="true">💽</span>
+          <span class="folder-icon" aria-hidden="true"><Icon name="drive" /></span>
           <span class="folder-main">
             <strong class="folder-name">{d.name}</strong>
             <span class="folder-count muted">{photoCount(d.photo_count)}</span>
@@ -228,17 +229,17 @@
           {#if !d.online}
             <span class="badge warn">{t('common.notConnectedLower')}</span>
           {/if}
-          <span class="chev" aria-hidden="true">›</span>
+          <span class="chev" aria-hidden="true"><Icon name="right" /></span>
         </button>
       {/each}
     </div>
   {:else}
     <nav class="breadcrumb" aria-label={t('library.breadcrumbAria')}>
       <button class="crumb" onclick={goDrives}>{t('library.allDrivesCrumb')}</button>
-      <span class="crumb-sep" aria-hidden="true">›</span>
+      <span class="crumb-sep" aria-hidden="true"><Icon name="right" /></span>
       <button class="crumb" onclick={() => navigate('')}>{driveName}</button>
       {#each crumbs as c (c.rel_path)}
-        <span class="crumb-sep" aria-hidden="true">›</span>
+        <span class="crumb-sep" aria-hidden="true"><Icon name="right" /></span>
         <button
           class="crumb"
           class:current={c.current}
@@ -265,7 +266,7 @@
         </h2>
         {#if listing.parent != null}
           <button class="btn btn-ghost btn-sm" onclick={() => navigate(listing!.parent ?? '')}>
-            ← {t('library.upOneLevel')}
+            <Icon name="back" /> {t('library.upOneLevel')}
           </button>
         {/if}
       </div>
@@ -274,12 +275,12 @@
         <div class="folder-list">
           {#each listing.folders as f (f.rel_path.toLowerCase())}
             <button class="folder-row" onclick={() => navigate(f.rel_path)}>
-              <span class="folder-icon" aria-hidden="true">📁</span>
+              <span class="folder-icon" aria-hidden="true"><Icon name="folder" /></span>
               <span class="folder-main">
                 <strong class="folder-name">{f.name}</strong>
                 <span class="folder-count muted">{photoCount(f.photo_count)}</span>
               </span>
-              <span class="chev" aria-hidden="true">›</span>
+              <span class="chev" aria-hidden="true"><Icon name="right" /></span>
             </button>
           {/each}
         </div>

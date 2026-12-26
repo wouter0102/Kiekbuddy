@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   // Choosing photos to delete because the user does not want them: one photo, a
   // whole day, or everything shown. Built for thousands of photos.
   import { onMount } from 'svelte';
@@ -142,7 +143,7 @@
   }
 </script>
 
-<button type="button" class="back-link" onclick={onBack}>← {t('cleanup.back')}</button>
+<button type="button" class="back-link" onclick={onBack}><Icon name="back" /> {t('cleanup.back')}</button>
 <h1>{mode === 'saved' ? t('cleanup.selectTitle') : t('unwanted.title')}</h1>
 <p class="muted">{mode === 'saved' ? t('cleanup.selectSubCard') : t('unwanted.sub')}</p>
 
@@ -198,10 +199,10 @@
                 {#if p.photo_id != null}<PhotoThumb {backend} photoId={p.photo_id} tier="thumb" alt="" ext={p.ext} />
                 {:else}<CardThumb {backend} {volumeId} relPath={p.rel_path} alt="" video={VIDEOS.includes(p.ext.toLowerCase())} />{/if}
               </span>
-              <span class="check" aria-hidden="true">✓</span>
+              <span class="check" aria-hidden="true"><Icon name="check" /></span>
               <span class="tag">{on ? t('unwanted.chosen') : saved.has(p.rel_path) ? t('unwanted.saved') : t('unwanted.unsaved')}</span>
             </button>
-            <button type="button" class="zoom" onclick={() => (preview = p)} aria-label="{t('cleanup.previewAria')} {p.filename}" title={t('cleanup.previewAria')}>🔍</button>
+            <button type="button" class="zoom" onclick={() => (preview = p)} aria-label="{t('cleanup.previewAria')} {p.filename}" title={t('cleanup.previewAria')}><Icon name="zoom" /></button>
           </div>
         {/each}
       </div>

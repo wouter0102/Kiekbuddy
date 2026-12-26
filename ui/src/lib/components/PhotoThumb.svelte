@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onMount } from 'svelte';
   import { getPhotoImage } from '../state/images';
   import type { Backend } from '../types';
@@ -57,14 +58,14 @@
     };
   });
 
-  let failedLabel = $derived(ext ? (isRawExt(ext) ? 'RAW' : formatName(ext)) : '🖼');
+  let failedLabel = $derived(ext ? (isRawExt(ext) ? 'RAW' : formatName(ext)) : '');
 </script>
 
 <div class="thumb" bind:this={host}>
   {#if src}
     <img {src} {alt} draggable="false" />
   {:else if failed}
-    <div class="ph failed" role="img" aria-label={alt || failedLabel}>{failedLabel}</div>
+    <div class="ph failed" role="img" aria-label={alt || failedLabel || t('library.title')}>{#if failedLabel}{failedLabel}{:else}<Icon name="photos" size={30} />{/if}</div>
   {:else}
     <div class="ph" role="img" aria-label={alt || t('common.loading')}>…</div>
   {/if}

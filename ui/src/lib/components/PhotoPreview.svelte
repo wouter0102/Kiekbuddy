@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   // A large view of one photo, to decide before removing or deleting it.
   import { enterDialog, trapTabKey } from '../a11y';
   import type { Backend, CleanupPhoto } from '../types';
@@ -57,7 +58,7 @@
   <div class="preview-box">
     <div class="row between wrap" style="margin-bottom: 10px">
       <strong style="font-size: 18px">{photo.filename}</strong>
-      <button type="button" class="btn btn-secondary btn-sm" onclick={onClose}>× {t('common.close')}</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick={onClose}><Icon name="close" /> {t('common.close')}</button>
     </div>
     {#if failure}<div class="callout err">{failure}</div>
     {:else if src}<img {src} alt={photo.filename} />

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './lib/components/Icon.svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { getBackend, isTauri } from './lib/api';
   import type { Backend, LibraryItem, LibraryOverview, DeleteRequest, PhotoFilter, Settings, UnfinishedJob, UpdateInfo } from './lib/types';
@@ -375,7 +376,7 @@
   <div class="app" inert={viewer || wizardOpen ? true : undefined} aria-hidden={viewer || wizardOpen ? 'true' : undefined}>
     <header class="topbar">
       <button class="brand" onclick={() => go('start')} aria-label={t('app.brandAria')}>
-        <span class="brand-mark" aria-hidden="true">▣</span>
+        <span class="brand-mark" aria-hidden="true"><Icon name="photos" size={22} /></span>
         <span>Kiekbuddy</span>
       </button>
       <nav class="nav" aria-label={t('app.nav.main')}>
@@ -385,14 +386,14 @@
       </nav>
       <div class="topbar-right">
         <button class="nav-btn" class:active={route === 'settings'} aria-current={route === 'settings' ? 'page' : undefined} onclick={() => go('settings')} title={t('app.nav.settingsTitle')}>
-          ⚙ {t('app.nav.settings')}{#if overview && overview.open_questions > 0}<span class="badge warn" style="margin-left: 6px" title={t('app.nav.openQuestions')}>{overview.open_questions}</span>{/if}
+          <Icon name="settings" /> {t('app.nav.settings')}{#if overview && overview.open_questions > 0}<span class="badge warn" style="margin-left: 6px" title={t('app.nav.openQuestions')}>{overview.open_questions}</span>{/if}
         </button>
       </div>
     </header>
 
     {#if pendingUpdate && !updateBannerDismissed}
       <div class="update-strip" role="status">
-        <span aria-hidden="true">⬆</span>
+        <Icon name="update" size={22} />
         <span class="grow">{t('settings.updateAvailable', { version: pendingUpdate.version })}</span>
         <button class="btn btn-primary btn-sm" onclick={openUpdates}>{t('app.countingOpen')}</button>
         <button class="btn btn-ghost btn-sm" onclick={() => (updateBannerDismissed = true)}>{t('app.updateLater')}</button>
@@ -412,7 +413,7 @@
         {#if indexing.running}
           <button class="btn btn-secondary btn-sm" onclick={() => go('settings')}>{t('app.countingOpen')}</button>
         {:else}
-          <button class="btn btn-ghost btn-sm" onclick={dismissIndexing} aria-label={t('app.countingDismiss')}>×</button>
+          <button class="btn btn-ghost btn-sm" onclick={dismissIndexing} aria-label={t('app.countingDismiss')}><Icon name="close" /></button>
         {/if}
       </div>
     {/if}
@@ -484,7 +485,7 @@
     {#each toastState.items as item (item.id)}
       <div class="toast {item.kind}" role="status">
         <span class="grow">{item.message}</span>
-        <button onclick={() => dismissToast(item.id)} aria-label={t('app.dismissToast')}>×</button>
+        <button onclick={() => dismissToast(item.id)} aria-label={t('app.dismissToast')}><Icon name="close" /></button>
       </div>
     {/each}
   </div>

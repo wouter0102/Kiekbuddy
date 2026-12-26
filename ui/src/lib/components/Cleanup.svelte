@@ -3,7 +3,7 @@
   import PhotoPreview from './PhotoPreview.svelte';
   import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DeleteRequest, DuplicateGroup } from '../types';
   import CardThumb from './CardThumb.svelte';
-  import AppIcon from './AppIcon.svelte';
+  import Icon, { type IconName } from './Icon.svelte';
   import { formatDate, photoCount } from '../format';
   import { t, localizeError } from '../i18n.svelte';
   import { errorMessage } from '../state/toasts.svelte';
@@ -258,8 +258,8 @@
         {#each online as v (v.volume.id)}
           {@const name = v.volume.worker_name ?? v.volume.label ?? v.volume.id}
           <button type="button" class="cleanup-card" class:selected={volumeId === v.volume.id} onclick={() => { volumeId = v.volume.id; }}>
-            {#if volumeId === v.volume.id}<span class="cleanup-check" aria-hidden="true">✓</span>{/if}
-            <span class="cleanup-icon" aria-hidden="true"><AppIcon name={v.looks_like_card ? 'card' : 'drive'} size={28} /></span>
+            {#if volumeId === v.volume.id}<span class="cleanup-check" aria-hidden="true"><Icon name="check" /></span>{/if}
+            <span class="cleanup-icon" aria-hidden="true"><Icon name={v.looks_like_card ? 'card' : 'drive'} size={28} /></span>
             <span class="grow">
               <strong>{name}</strong>
               <span class="small muted">{v.volume.label}{#if v.volume.last_letter} · {v.volume.last_letter}:{/if}</span>
@@ -272,10 +272,10 @@
       {#if volume}
         <h3 style="margin-top: 26px">{t('cleanup.chooseAction')}</h3>
         <div class="stack">
-          {#each [['remove', '☑', t('cleanup.actionRemove'), t('cleanup.actionRemoveSub')], ['unwanted', '🗑', t('cleanup.actionUnwanted'), t('cleanup.actionUnwantedSub')], ['duplicates', '⧉', t('cleanup.actionDup'), t('cleanup.actionDupSub')]] as [key, icon, name, sub] (key)}
+          {#each [['remove', 'select', t('cleanup.actionRemove'), t('cleanup.actionRemoveSub')], ['unwanted', 'trash', t('cleanup.actionUnwanted'), t('cleanup.actionUnwantedSub')], ['duplicates', 'copy', t('cleanup.actionDup'), t('cleanup.actionDupSub')]] as [key, icon, name, sub] (key)}
             <button type="button" class="cleanup-card" class:selected={driveAction === key} aria-pressed={driveAction === key} onclick={() => (driveAction = key as typeof driveAction)}>
-              {#if driveAction === key}<span class="cleanup-check" aria-hidden="true">✓</span>{/if}
-              <span class="cleanup-icon" aria-hidden="true">{icon}</span>
+              {#if driveAction === key}<span class="cleanup-check" aria-hidden="true"><Icon name="check" /></span>{/if}
+              <span class="cleanup-icon" aria-hidden="true"><Icon name={icon as IconName} size={28} /></span>
               <span class="grow"><strong>{name}</strong><span class="small muted">{sub}</span></span>
             </button>
           {/each}
@@ -290,7 +290,7 @@
       </div>
 
     {:else if step === 'review'}
-      <button type="button" class="back-link" onclick={() => (step = 'select')}>← {t('cleanup.back')}</button>
+      <button type="button" class="back-link" onclick={() => (step = 'select')}><Icon name="back" /> {t('cleanup.back')}</button>
       <h1>{t('cleanup.reviewTitle')}</h1>
       <p class="muted"><strong>{isDrive ? t('cleanup.reviewLineDrive', { count: photoCount(selectedCount) }) : t('cleanup.reviewLine', { count: photoCount(selectedCount) })}</strong> {isDrive ? t('cleanup.reviewStayDrive', { n: stayCount }) : t('cleanup.reviewStay', { n: stayCount })}</p>
       {#if verifyBusy}
@@ -311,7 +311,7 @@
           {#each checks as c (c.rel_path)}
             {@const photo = photos.find((p) => p.rel_path === c.rel_path)}
             <div class="row" style="gap: 8px;padding: 6px 0;align-items:center">
-              <span class={c.ok ? 'strong' : 'muted'} style={c.ok ? 'color: var(--success)' : ''}>{c.ok ? '✓' : '✕'}</span>
+              <span class={c.ok ? 'strong' : 'muted'} style={c.ok ? 'color: var(--success)' : ''}><Icon name={c.ok ? 'check' : 'close'} /></span>
               <span class="grow">{c.filename}</span>
               <span class="small muted">{c.ok ? t('cleanup.checkOk') : t('cleanup.checkKept')}</span>
               {#if photo}<button type="button" class="btn btn-ghost btn-sm" onclick={() => openPreview(photo)}>{t('cleanup.previewAria')}</button>{/if}
@@ -331,7 +331,7 @@
     {:else if step === 'done'}
       {@const removed = report?.removed.length ?? 0}
       {@const kept = report?.kept.length ?? 0}
-      <div class="cleanup-done-mark" aria-hidden="true">✓</div>
+      <div class="cleanup-done-mark" aria-hidden="true"><Icon name="check" size={40} /></div>
       <h1>{isDrive ? t('cleanup.doneTitleDrive', { count: photoCount(removed) }) : t('cleanup.doneTitle', { count: photoCount(removed) })}</h1>
       <p class="lead" style="font-size: 20px;font-weight: 700">{isDrive ? t('cleanup.doneLeadDrive', { count: photoCount(total - removed) }) : t('cleanup.doneLead', { count: photoCount(total - removed) })}</p>
       <div class="callout ok" style="margin: 18px 0">{t('cleanup.doneCheck', { removed, kept })}</div>
@@ -341,7 +341,7 @@
       </div>
 
     {:else if step === 'duplicates'}
-      <button type="button" class="back-link" onclick={() => (step = 'hub')}>← {t('cleanup.back')}</button>
+      <button type="button" class="back-link" onclick={() => (step = 'hub')}><Icon name="back" /> {t('cleanup.back')}</button>
       <div class="start-kicker">{t('cleanup.dupKicker')}</div>
       <h1>{loading ? t('cleanup.scanningDup') : error && dupGroups.length === 0 ? t('cleanup.dupFailed') : dupGroups.length === 0 ? t('cleanup.noDup') : t('cleanup.dupFound', { n: dupGroups.reduce((s, g) => s + g.copies.length - 1, 0) })}</h1>
       {#if dupInfo}<div class="callout info" style="margin-bottom: 12px">{dupInfo}</div>{/if}
@@ -392,7 +392,7 @@
       {/if}
 
     {:else if step === 'folder' && folderGroupObj}
-      <button type="button" class="back-link" onclick={() => (step = 'duplicates')}>← {t('cleanup.backDup')}</button>
+      <button type="button" class="back-link" onclick={() => (step = 'duplicates')}><Icon name="back" /> {t('cleanup.backDup')}</button>
       <div class="start-kicker">{t('cleanup.folderOn', { drive: volumeName })}</div>
       <h1 style="word-break: break-word">{folderDir}</h1>
       <p class="muted">{t('cleanup.folderIntro')}</p>

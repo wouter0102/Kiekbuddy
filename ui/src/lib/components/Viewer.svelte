@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onDestroy, onMount } from 'svelte';
   import type { Backend, LibraryItem, Settings } from '../types';
   import { getPhotoImage, peekPhotoImage } from '../state/images';
@@ -484,42 +485,42 @@
     <div class="context grow"><strong>{contextLabel}</strong> · {photoCount(total)}</div>
     <div class="row gap-sm wrap" style="justify-content:flex-end">
       {#if !slideshow && !isVideo}
-        <button class="vbtn round" onclick={zoomOut} disabled={zoom <= 1} aria-label={t('viewer.zoomOut')} title={t('viewer.zoomOut')}>−</button>
+        <button class="vbtn round" onclick={zoomOut} disabled={zoom <= 1} aria-label={t('viewer.zoomOut')} title={t('viewer.zoomOut')}><Icon name="minus" /></button>
         <span class="viewer-zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
-        <button class="vbtn round" onclick={zoomIn} disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} aria-label={t('viewer.zoomIn')} title={t('viewer.zoomIn')}>＋</button>
+        <button class="vbtn round" onclick={zoomIn} disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} aria-label={t('viewer.zoomIn')} title={t('viewer.zoomIn')}><Icon name="plus" /></button>
         {#if zoomed}
           <button class="vbtn" onclick={zoomReset} title={t('viewer.fitTitle')}>{t('viewer.fit')}</button>
         {/if}
       {/if}
       {#if !slideshow && cur?.volume_online}
-        <button class="vbtn" onclick={() => onDelete(cur)}>🗑 {t('viewer.delete')}</button>
+        <button class="vbtn" onclick={() => onDelete(cur)}><Icon name="trash" /> {t('viewer.delete')}</button>
       {/if}
-      <button class="vbtn" class:on={infoOpen && !slideshow} onclick={toggleInfo} aria-pressed={infoOpen}>{t('viewer.info')}</button>
+      <button class="vbtn" class:on={infoOpen && !slideshow} onclick={toggleInfo} aria-pressed={infoOpen}><Icon name="info" /> {t('viewer.info')}</button>
       {#if !slideshow}
         <button class="vbtn" class:on={slideshow} onclick={toggleSlideshow} aria-pressed={slideshow} title={t('viewer.slideshowTitle')}>
-          {t('viewer.slideshow')}
+          <Icon name="play" /> {t('viewer.slideshow')}
         </button>
       {/if}
       <button class="vbtn" onclick={toggleFullscreen} class:on={fullscreen} title={t('viewer.fullscreenTitle')}>
-        {fullscreen ? t('viewer.small') : t('viewer.big')}
+        <Icon name={fullscreen ? 'small' : 'big'} /> {fullscreen ? t('viewer.small') : t('viewer.big')}
       </button>
-      <button class="vbtn round viewer-close" onclick={close} aria-label={t('common.close')} title={t('viewer.closeTitle')}>×</button>
+      <button class="vbtn round viewer-close" onclick={close} aria-label={t('common.close')} title={t('viewer.closeTitle')}><Icon name="close" /></button>
     </div>
   </div>
 
   <div class="viewer-stage">
-    <button class="viewer-nav prev" onclick={prev} disabled={index === 0} aria-label={t('viewer.prevAria')} title={t('viewer.prevTitle')}>‹</button>
+    <button class="viewer-nav prev" onclick={prev} disabled={index === 0} aria-label={t('viewer.prevAria')} title={t('viewer.prevTitle')}><Icon name="left" size={34} /></button>
 
     {#if cur && !cur.volume_online && !isVideo}
       <div class="viewer-badge" role="status">
-        <span>{t('viewer.offlineBadge', { volume: cur.volume_name })}</span>
+        <span><Icon name="warning" /> {t('viewer.offlineBadge', { volume: cur.volume_name })}</span>
       </div>
     {/if}
 
     <div class="viewer-image-wrap" class:zoomed>
       {#if loadError}
         <div class="viewer-message">
-          <div style="font-size:46px" aria-hidden="true">{isVideo ? '🎬' : '📷'}</div>
+          <div style="font-size:46px" aria-hidden="true"><Icon name={isVideo ? 'video' : 'camera'} /></div>
           <p>{loadError}</p>
           {#if cur && cur.volume_online}
             <button class="vbtn" onclick={openExternal}>{t('viewer.openExternal')}</button>
@@ -573,10 +574,10 @@
       {/if}
     </div>
 
-    <button class="viewer-nav next" onclick={next} disabled={index === total - 1} aria-label={t('viewer.nextAria')} title={t('viewer.nextTitle')}>›</button>
+    <button class="viewer-nav next" onclick={next} disabled={index === total - 1} aria-label={t('viewer.nextAria')} title={t('viewer.nextTitle')}><Icon name="right" size={34} /></button>
 
     {#if slideshow}
-      <button class="vbtn viewer-back-big" onclick={stopSlideshow}>{t('viewer.stop')}</button>
+      <button class="vbtn viewer-back-big" onclick={stopSlideshow}><Icon name="stop" /> {t('viewer.stop')}</button>
     {/if}
 
     {#if settings?.viewer_filmstrip && !slideshow && total > 1}
@@ -598,7 +599,7 @@
             <div class="info-filename">{cur.photo.filename}</div>
             <div class="path">{cur.photo.rel_path}</div>
             {#if cur.volume_online}
-              <button class="vbtn" style="margin-top: 8px" onclick={showInFolder}>📁 {t('viewer.showInFolder')}</button>
+              <button class="vbtn" style="margin-top: 8px" onclick={showInFolder}><Icon name="folder" /> {t('viewer.showInFolder')}</button>
             {/if}
           </span>
         </div>
@@ -633,7 +634,7 @@
           <span class="k">{t('viewer.location')}</span>
           <span class="v">
             {#if hasGps(cur.photo)}
-              <div>📍 {formatCoords(cur.photo.gps_lat!, cur.photo.gps_lon!)}</div>
+              <div><Icon name="place" /> {formatCoords(cur.photo.gps_lat!, cur.photo.gps_lon!)}</div>
               <button class="vbtn" onclick={openMap}>{t('viewer.openMap')}</button>
             {:else}
               <span style="color:var(--viewer-muted)">{t('viewer.noLocation')}</span>

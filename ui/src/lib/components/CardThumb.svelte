@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onMount } from 'svelte';
   import { getCardThumb } from '../state/images';
   import type { Backend } from '../types';
@@ -59,7 +60,7 @@
   {#if src}
     <img {src} {alt} draggable="false" />
   {:else}
-    <div class="ph" role="img" aria-label={alt || (failed ? (video ? t('library.videoBadge') : t('common.loading')) : t('common.loading'))}>{failed ? (video ? '▶' : '🖼') : '…'}</div>
+    <div class="ph" role="img" aria-label={alt || (failed ? (video ? t('library.videoBadge') : t('common.loading')) : t('common.loading'))}>{#if failed}<Icon name={video ? 'play' : 'photos'} size={30} />{:else}…{/if}</div>
   {/if}
 </div>
 

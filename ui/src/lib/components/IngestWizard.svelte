@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onDestroy, onMount } from 'svelte';
   import type { Backend, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
   import CardThumb from './CardThumb.svelte';
@@ -480,7 +481,7 @@
             {#each sourceCandidates as cv (cv.volume.id)}
               {@const isIngest = settings?.ingest_volume_id === cv.volume.id}
               <button class="source-row" onclick={() => chooseSource(cv.volume.id)}>
-                <span class="source-icon" aria-hidden="true">{cv.looks_like_card ? '💳' : '🖴'}</span>
+                <span class="source-icon" aria-hidden="true"><Icon name={cv.looks_like_card ? 'card' : 'drive'} size={28} /></span>
                 <span class="source-main">
                   <strong>{sourceLabel(cv)}</strong>
                   <span class="small muted">
@@ -592,8 +593,8 @@
                 onclick={() => toggle(p.rel_path)}
               >
                 <span class="pick-img" class:dim={!on}><CardThumb backend={backend} volumeId={sourceId()} relPath={p.rel_path} alt="" video={p.is_video} /></span>
-                <span class="check" aria-hidden="true">✓</span>
-                <span class="pick-label">{p.is_video ? '▶ ' : ''}{p.taken_local ? formatDate(p.taken_local) : t('common.noDate')}</span>
+                <span class="check" aria-hidden="true"><Icon name="check" /></span>
+                <span class="pick-label">{#if p.is_video}<Icon name="play" /> {/if}{p.taken_local ? formatDate(p.taken_local) : t('common.noDate')}</span>
               </button>
             {/each}
           </div>
@@ -713,7 +714,7 @@
       {:else if step === 'done' && outcome}
         {@render unreadableWarning()}
         <div class="center" style="padding-top: 6px">
-          <div class="done-mark" class:undone={!!undoReport} aria-hidden="true">{undoReport ? '↩' : '✓'}</div>
+          <div class="done-mark" class:undone={!!undoReport} aria-hidden="true"><Icon name={undoReport ? 'undo' : 'check'} size={40} /></div>
           {#if undoReport}
             <h1>{t('wizard.undoneTitle')}</h1>
             <p class="lead">{undoReport.removed === 1 ? t('wizard.undoneOne') : t('wizard.undoneMany', { n: undoReport.removed })}</p>
@@ -745,7 +746,7 @@
         </div>
       {:else if step === 'ejected'}
         <div class="center" style="padding: 22px 0 10px">
-          <div class="done-mark" aria-hidden="true">✓</div>
+          <div class="done-mark" aria-hidden="true"><Icon name="check" size={40} /></div>
           <h1>{t('wizard.ejectedTitle')}</h1>
           <p class="lead">{t('wizard.ejectedBody')}</p>
           <div class="done-actions">

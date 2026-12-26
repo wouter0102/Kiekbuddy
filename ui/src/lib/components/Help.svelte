@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import type { Backend, Settings } from '../types';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { helpTopics, t } from '../i18n.svelte';
@@ -136,7 +137,7 @@
 
   <aside class="stack" aria-label={t('help.contactAria')}>
     <div class="card contact-card">
-      <div class="avatar" aria-hidden="true">✉</div>
+      <div class="avatar" aria-hidden="true"><Icon name="mail" /></div>
       <h2>{t('help.contactTitle', { name: workerName })}</h2>
       {#if workerEmail}
         <p class="email"><a href={`mailto:${workerEmail}`}>{workerEmail}</a></p>

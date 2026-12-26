@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onMount, untrack } from 'svelte';
   import type { Backend, ConnectedVolume, LibraryOverview, Question, Settings, UpdateInfo } from '../types';
   import { formatGB, photoCount, volumeDisplayName, volumeLabel, folderExample } from '../format';
@@ -754,7 +755,7 @@
       <div class="row wrap">
         {#each allVolumes.filter((v) => v.online) as v (v.volume.id)}
           <button class="btn btn-secondary" disabled={scanningId === v.volume.id} onclick={() => rescan(v.volume.id, volName(v))}>
-            {#if scanningId === v.volume.id}<span class="spinner"></span>{:else}🔎{/if}
+            {#if scanningId === v.volume.id}<span class="spinner"></span>{:else}<Icon name="search" />{/if}
             {volName(v)}
           </button>
         {/each}

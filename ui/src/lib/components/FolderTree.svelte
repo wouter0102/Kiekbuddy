@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import type { Backend, FolderNode } from '../types';
   import { t } from '../i18n.svelte';
 
@@ -109,7 +110,7 @@
                 onclick={() => toggleExpand(row.node.rel_path)}
                 aria-label={open ? t('settings.locTreeCollapse') : t('settings.locTreeExpand')}
                 aria-expanded={open}
-              >{open ? '▾' : '▸'}</button>
+              ><Icon name={open ? 'down' : 'right'} /></button>
             {:else}
               <span class="tree-toggle spacer" aria-hidden="true"></span>
             {/if}
@@ -120,7 +121,7 @@
                 disabled={byAncestor}
                 onchange={() => toggle(row.node.rel_path)}
               />
-              <span aria-hidden="true" class="folder-icon">📁</span>
+              <span aria-hidden="true" class="folder-icon"><Icon name="folder" /></span>
               <span class="tree-name">{row.node.name}</span>
             </label>
           </div>
