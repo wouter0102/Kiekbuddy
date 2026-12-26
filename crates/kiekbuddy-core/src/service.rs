@@ -246,6 +246,37 @@ pub struct JobProgress {
     pub failed: usize,
 }
 
+/// The last card search. `generation` rises whenever files change, so a search
+/// that was still running then is not remembered.
+#[derive(Default)]
+struct CardScanSlot {
+    generation: u64,
+    last: Option<(String, std::time::Instant, CardScan)>,
+}
+type CardScanCache = std::sync::Arc<std::sync::Mutex<CardScanSlot>>;
+
+/// A card search that runs without holding the service, so the rest of the app
+/// keeps responding while a large card or drive is read.
+pub struct CardScanJob {
+    volume_id: String,
+    volume_name: String,
+    root: PathBuf,
+    generation: u64,
+    cache: CardScanCache,
+}
+
+impl CardScanJob {
+    pub fn run(self) -> CoreResult<()> {
+        let scan = AppService::read_card(&self.root, &self.volume_id, self.volume_name)?;
+        if let Ok(mut slot) = self.cache.lock() {
+            if slot.generation == self.generation {
+                slot.last = Some((self.volume_id, std::time::Instant::now(), scan));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct AppService {
     pub store: Store,
     pub platform: PlatformHandles,
@@ -258,7 +289,7 @@ pub struct AppService {
     pin_locked_until_ms: Option<u64>,
     /// Short-lived cache of the last card scan so plan/confirm/start do not
     /// re-read a card with hundreds of photos every time.
-    card_scan_cache: std::sync::Mutex<Option<(String, std::time::Instant, CardScan)>>,
+    card_scan_cache: CardScanCache,
     /// Cache accounting so the LRU prune only runs when the cap is exceeded.
     cache_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     cache_bytes_known: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -372,7 +403,7 @@ impl AppService {
             cache_dir,
             pin_failures: 0,
             pin_locked_until_ms: None,
-            card_scan_cache: std::sync::Mutex::new(None),
+            card_scan_cache: CardScanCache::default(),
             cache_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cache_bytes_known: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             cache_pruning: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -482,8 +513,9 @@ impl AppService {
     }
 
     fn invalidate_card_cache(&self) {
-        if let Ok(mut g) = self.card_scan_cache.lock() {
-            *g = None;
+        if let Ok(mut slot) = self.card_scan_cache.lock() {
+            slot.generation += 1;
+            slot.last = None;
         }
     }
 
@@ -775,6 +807,7 @@ impl AppService {
             let lower = name.to_ascii_lowercase();
             if skip_any.contains(&lower.as_str())
                 || pathing::is_bin_dir(&lower)
+                || indexer::is_app_folder(&entry.path())
                 || (is_system && skip_top_system.contains(&lower.as_str()))
             {
                 continue;
@@ -788,7 +821,9 @@ impl AppService {
                         return true;
                     }
                     let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-                    !skip_any.contains(&n.as_str()) && !pathing::is_bin_dir(&n)
+                    !skip_any.contains(&n.as_str())
+                        && !pathing::is_bin_dir(&n)
+                        && !indexer::is_app_folder(e.path())
                 })
                 .flatten()
             {
@@ -1179,6 +1214,9 @@ impl AppService {
             .map(|root| pathing::join_rel(root, &photo.rel_path))
     }
 
+    /// Videos are handed to the window in one piece; above this it can crash.
+    const MAX_INLINE_VIDEO: u64 = 200 * 1024 * 1024;
+
     fn original_mime(ext: &str) -> &'static str {
         match ext {
             "png" => "image/png",
@@ -1217,6 +1255,11 @@ impl AppService {
                     .original_path(&photo)
                     .filter(|p| p.is_file())
                     .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))?;
+                if exif::is_video_path(&path)
+                    && fs::metadata(&path).is_ok_and(|m| m.len() > Self::MAX_INLINE_VIDEO)
+                {
+                    return Err(CoreError::InvalidInput("video too large".to_string()));
+                }
                 Ok(ImagePlan::Read {
                     path,
                     mime: Self::original_mime(&photo.ext),
@@ -1328,7 +1371,7 @@ impl AppService {
             .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
         let rel = pathing::normalize_rel(rel_path);
         let abs = pathing::safe_join_rel(root, &rel)
-            .filter(|p| exif::is_media_path(p))
+            .filter(|p| exif::is_media_path(p) && !exif::is_video_path(p))
             .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
         let meta = fs::metadata(&abs)?;
         if !meta.is_file() {
@@ -1403,16 +1446,13 @@ impl AppService {
     /// The result is cached for 60 seconds per volume, so plan → confirm → start
     /// only reads the card once.
     pub fn scan_card(&self, volume_id: &str) -> CoreResult<CardScan> {
-        if let Ok(g) = self.card_scan_cache.lock() {
-            if let Some((cached_volume, at, scan)) = g.as_ref() {
-                if cached_volume == volume_id && at.elapsed().as_secs() < 60 {
-                    return Ok(scan.clone());
-                }
-            }
+        if let Some(scan) = self.cached_card_scan(volume_id) {
+            return Ok(scan);
         }
-        let scan = self.scan_card_uncached(volume_id)?;
-        if let Ok(mut g) = self.card_scan_cache.lock() {
-            *g = Some((
+        let root = self.cleanup_root(volume_id)?;
+        let scan = Self::read_card(&root, volume_id, self.volume_name(volume_id)?)?;
+        if let Ok(mut slot) = self.card_scan_cache.lock() {
+            slot.last = Some((
                 volume_id.to_string(),
                 std::time::Instant::now(),
                 scan.clone(),
@@ -1421,23 +1461,62 @@ impl AppService {
         Ok(scan)
     }
 
-    fn scan_card_uncached(&self, volume_id: &str) -> CoreResult<CardScan> {
-        let root = self
-            .roots
-            .get(volume_id)
-            .cloned()
-            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
-        let vol = self.store.get_volume(volume_id)?;
-        let volume_name = vol
-            .as_ref()
+    fn cached_card_scan(&self, volume_id: &str) -> Option<CardScan> {
+        let slot = self.card_scan_cache.lock().ok()?;
+        let (cached, at, scan) = slot.last.as_ref()?;
+        (cached == volume_id && at.elapsed().as_secs() < 60).then(|| scan.clone())
+    }
+
+    fn volume_name(&self, volume_id: &str) -> CoreResult<String> {
+        Ok(self
+            .store
+            .get_volume(volume_id)?
             .map(|v| v.display_name())
-            .unwrap_or_else(|| volume_id.to_string());
+            .unwrap_or_else(|| volume_id.to_string()))
+    }
+
+    /// The card search that still has to happen, if any. `only_unindexed`: the
+    /// caller uses the library index when the drive has one.
+    pub fn card_scan_job(
+        &self,
+        volume_id: &str,
+        only_unindexed: bool,
+    ) -> CoreResult<Option<CardScanJob>> {
+        if self.cached_card_scan(volume_id).is_some() {
+            return Ok(None);
+        }
+        if only_unindexed
+            && !self
+                .store
+                .list_photos(&PhotoFilter {
+                    volume_id: Some(volume_id.to_string()),
+                    limit: Some(1),
+                    ..Default::default()
+                })?
+                .is_empty()
+        {
+            return Ok(None);
+        }
+        let generation = self
+            .card_scan_cache
+            .lock()
+            .map_or(0, |slot| slot.generation);
+        Ok(Some(CardScanJob {
+            volume_id: volume_id.to_string(),
+            volume_name: self.volume_name(volume_id)?,
+            root: self.cleanup_root(volume_id)?,
+            generation,
+            cache: self.card_scan_cache.clone(),
+        }))
+    }
+
+    fn read_card(root: &Path, volume_id: &str, volume_name: String) -> CoreResult<CardScan> {
         let mut photos: Vec<CardPhoto> = Vec::new();
         let mut videos_skipped = 0usize;
         let mut unreadable: Vec<String> = Vec::new();
         let mut total_bytes = 0u64;
 
-        for entry in WalkDir::new(&root)
+        for entry in WalkDir::new(root)
             .follow_links(false)
             .into_iter()
             .filter_entry(|e| {
@@ -1451,7 +1530,7 @@ impl AppService {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(e) => {
-                    unreadable.push(unreadable_name(&root, e.path()));
+                    unreadable.push(unreadable_name(root, e.path()));
                     continue;
                 }
             };
@@ -1465,7 +1544,7 @@ impl AppService {
             }
             let is_video = exif::is_video_path(path);
             let _ = &mut videos_skipped;
-            let rel = match path.strip_prefix(&root) {
+            let rel = match path.strip_prefix(root) {
                 Ok(r) => pathing::normalize_rel(&r.to_string_lossy()),
                 Err(_) => continue,
             };

@@ -101,6 +101,24 @@ where
     .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
+/// Search a card before taking the service lock for the command that needs it,
+/// so browsing and drive polling carry on meanwhile.
+async fn search_card_first(
+    state: &State<'_, Shared>,
+    volume_id: &str,
+    only_unindexed: bool,
+) -> Result<(), WireError> {
+    let id = volume_id.to_string();
+    let job = run_blocking(state, move |s| s.card_scan_job(&id, only_unindexed)).await?;
+    if let Some(job) = job {
+        tauri::async_runtime::spawn_blocking(move || job.run())
+            .await
+            .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+            .map_err(WireError::from)?;
+    }
+    Ok(())
+}
+
 fn data_url(bytes: Vec<u8>, mime: &str) -> String {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     format!("data:{mime};base64,{b64}")
@@ -390,6 +408,7 @@ async fn cleanup_scan(
     state: State<'_, Shared>,
     volume_id: String,
 ) -> Result<Vec<CleanupPhoto>, WireError> {
+    search_card_first(&state, &volume_id, true).await?;
     run_blocking(&state, move |s| s.cleanup_scan(&volume_id)).await
 }
 
@@ -416,6 +435,7 @@ async fn delete_overview(
     state: State<'_, Shared>,
     volume_id: String,
 ) -> Result<DeleteOverview, WireError> {
+    search_card_first(&state, &volume_id, true).await?;
     run_blocking(&state, move |s| s.delete_overview(&volume_id)).await
 }
 
@@ -478,6 +498,7 @@ async fn duplicates_remove(
 
 #[tauri::command(rename_all = "snake_case")]
 async fn card_scan(state: State<'_, Shared>, volume_id: String) -> Result<CardScan, WireError> {
+    search_card_first(&state, &volume_id, false).await?;
     run_blocking(&state, move |s| s.scan_card(&volume_id)).await
 }
 
@@ -490,6 +511,7 @@ async fn plan_ingest(
     destination_volume_id: Option<String>,
     destination_folder: Option<String>,
 ) -> Result<IngestPlan, WireError> {
+    search_card_first(&state, &volume_id, false).await?;
     run_blocking(&state, move |s| {
         s.plan_ingest_to_folder(
             &volume_id,
@@ -512,6 +534,7 @@ async fn start_ingest(
     keep_duplicates: Vec<String>,
     destination_folder: Option<String>,
 ) -> Result<Job, WireError> {
+    search_card_first(&state, &volume_id, false).await?;
     run_blocking(&state, move |s| {
         s.start_ingest_to_folder(
             &volume_id,

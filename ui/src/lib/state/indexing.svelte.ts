@@ -22,6 +22,8 @@ export interface ScanSummary {
   total: number;
   scanned: number;
   failed: number;
+  /** Something was added, changed or gone. */
+  changed?: boolean;
 }
 
 /** App-wide indexing status so progress survives route changes (home ↔ settings). */
@@ -86,6 +88,7 @@ export async function startIndexing(
   let total = 0;
   let scanned = 0;
   let failed = 0;
+  let changed = false;
   for (let i = 0; i < indexing.items.length; i++) {
     const base = indexing.items[i];
     indexing.items[i] = { ...base, status: 'counting', seen: 0, count: 0, error: '' };
@@ -93,13 +96,14 @@ export async function startIndexing(
       const stats = await backend.scan_volume(base.id);
       indexing.items[i] = { ...base, status: 'counted', seen: 0, count: stats.photos_seen, error: '' };
       total += stats.photos_seen;
+      changed ||= stats.photos_seen > stats.photos_unchanged || stats.missing_marked > 0;
       scanned++;
     } catch (e) {
       indexing.items[i] = { ...base, status: 'failed', seen: 0, count: 0, error: errorMessage(e) };
       failed++;
     }
   }
-  indexing.summary = { total, scanned, failed };
+  indexing.summary = { total, scanned, failed, changed };
   indexing.running = false;
   try {
     await onFinished?.();

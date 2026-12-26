@@ -142,6 +142,10 @@
         loadError = t('viewer.needDriveVideo', { volume: item.volume_name });
         return;
       }
+      if (item.photo.size_bytes > 200 * 1024 * 1024) {
+        loadError = t('viewer.videoTooLarge');
+        return;
+      }
       loadingImage = true;
       getPhotoImage(backend, item.photo.id, 'original')
         .then((dataUrl) => {

@@ -14,7 +14,8 @@
   import { toastState, dismissToast, toast, errorMessage } from './lib/state/toasts.svelte';
   import { clearImageCache } from './lib/state/images';
   import { t, setLocale } from './lib/i18n.svelte';
-  import { indexing, updateScanProgress, dismissIndexing, activeScanText, scanSummaryText } from './lib/state/indexing.svelte';
+  import { indexing, startIndexing, updateScanProgress, dismissIndexing, activeScanText, scanSummaryText } from './lib/state/indexing.svelte';
+  import { volumeDisplayName } from './lib/format';
 
   type Route = 'start' | 'home' | 'drives' | 'help' | 'settings' | 'cleanup';
 
@@ -199,7 +200,48 @@
     }
   }
 
+  let settingsStart = $state<'general' | 'locations'>('general');
+
+  /** Look for changes made outside Kiekbuddy: at start and when a drive appears. */
+  const checked = new Set<string>();
+  $effect(() => {
+    if (!backend || !overview || !settings) return;
+    const online = new Map(overview.volumes.filter((v) => v.online).map((v) => [v.volume.id, v.volume]));
+    for (const id of checked) if (!online.has(id)) checked.delete(id);
+    const busy = indexing.running;
+    const targets = settings.index_volumes
+      .filter((id) => online.has(id) && !checked.has(id))
+      .map((id) => ({ id, name: volumeDisplayName(online.get(id)!, t('common.driveFallback')), scope: '' }));
+    if (targets.length === 0 || wizardOpen) return;
+    if (route === 'settings') {
+      // Settings counts the drives itself when they are saved.
+      for (const x of targets) checked.add(x.id);
+      return;
+    }
+    if (busy) {
+      // Being counted right now (from Settings): no need to do it twice.
+      for (const x of indexing.items) checked.add(x.id);
+      return;
+    }
+    for (const x of targets) checked.add(x.id);
+    untrack(() => void checkForChanges(targets));
+  });
+
+  async function checkForChanges(targets: { id: string; name: string; scope: string }[]) {
+    if (!backend) return;
+    const before = overview?.total_photos;
+    const summary = await startIndexing(backend, targets, refreshAll);
+    if (summary.changed || overview?.total_photos !== before) dataVersion++;
+    if (!summary.failed) dismissIndexing();
+  }
+
+  function addPhotos() {
+    settingsStart = 'locations';
+    go('settings');
+  }
+
   function go(r: Route) {
+    if (r !== 'settings') settingsStart = 'general';
     route = r;
     window.scrollTo({ top: 0 });
   }
@@ -385,6 +427,7 @@
           {dataVersion}
           onOpenViewer={openViewer}
           onOpenWizard={openWizard}
+          onAddPhotos={addPhotos}
           onDeletePhotos={(volumeId) => openCleanup(volumeId, 'unwanted')}
         />
       {:else if route === 'drives'}
@@ -394,7 +437,7 @@
       {:else if route === 'help'}
         <Help {backend} {settings} />
       {:else if route === 'settings'}
-        <SettingsPage {backend} {settings} {overview} onChanged={onChanged} />
+        <SettingsPage {backend} initialTab={settingsStart} {settings} {overview} onChanged={onChanged} />
       {/if}
     </main>
 

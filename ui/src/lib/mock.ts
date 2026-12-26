@@ -609,7 +609,7 @@ export function createMockBackend(): Backend {
       const by_year: Record<string, number> = {};
       for (const p of list) if (p.photo.taken_year != null) by_year[String(p.photo.taken_year)] = (by_year[String(p.photo.taken_year)] ?? 0) + 1;
       addEvent('index_done', null, { volume_id, photos: list.length });
-      const stats: ScanStats = { photos_seen: list.length, photos_inserted_or_updated: list.length, missing_marked: 0, unknown_date: list.filter((p) => p.photo.taken_year == null).length, with_gps: list.filter((p) => p.photo.gps_lat != null).length, by_year, errors: [], skipped_locked_dirs: 0 };
+      const stats: ScanStats = { photos_seen: list.length, photos_unchanged: 0, photos_inserted_or_updated: list.length, missing_marked: 0, unknown_date: list.filter((p) => p.photo.taken_year == null).length, with_gps: list.filter((p) => p.photo.gps_lat != null).length, by_year, errors: [], skipped_locked_dirs: 0 };
       return stats;
     },
     async cleanup_scan(volume_id) {

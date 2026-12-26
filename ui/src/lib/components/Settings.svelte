@@ -13,11 +13,13 @@
     settings,
     overview,
     onChanged,
+    initialTab = 'general',
   }: {
     backend: Backend;
     settings: Settings | null;
     overview: LibraryOverview | null;
     onChanged: () => Promise<void> | void;
+    initialTab?: 'general' | 'locations';
   } = $props();
 
   function cloneRoots(r: Record<string, string[]> | undefined): Record<string, string[]> {
@@ -109,7 +111,7 @@
   let locIngest = $state<string | null>(null);
   let locBusy = $state(false);
   let locStatus = $state<string | null>(null);
-  let settingsTab = $state<'general' | 'saving' | 'locations' | 'drives' | 'help' | 'updates' | 'activity' | 'pin'>('general');
+  let settingsTab = $state<'general' | 'saving' | 'locations' | 'drives' | 'help' | 'updates' | 'activity' | 'pin'>(initialTab);
 
   function modesFrom(volumes: string[], roots: Record<string, string[]>): Record<string, LocMode> {
     const out: Record<string, LocMode> = {};

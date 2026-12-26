@@ -381,6 +381,7 @@ export interface EventItem {
 export interface ScanStats {
   photos_seen: number;
   photos_inserted_or_updated: number;
+  photos_unchanged: number;
   missing_marked: number;
   unknown_date: number;
   with_gps: number;

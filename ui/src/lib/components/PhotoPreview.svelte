@@ -32,6 +32,10 @@
     const p = photo;
     src = null;
     failure = null;
+    if (['mp4', 'mov', 'm4v', 'webm', 'avi', 'mkv', 'wmv', 'mts', 'm2ts', '3gp', 'mpg', 'mpeg'].includes(p.ext.toLowerCase())) {
+      failure = t('preview.video');
+      return;
+    }
     (p.photo_id != null ? backend.photo_image(p.photo_id, 'preview') : backend.card_photo(volumeId, p.rel_path))
       .then((found) => { if (p === photo) src = found; })
       .catch((e) => { if (p === photo) failure = errorMessage(e); });

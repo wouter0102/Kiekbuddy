@@ -1621,3 +1621,39 @@ fn system_trash_moves_and_restores() {
     assert_eq!(trash.restore(&[file.clone()]).unwrap(), vec![file.clone()]);
     assert_eq!(fs::read(&file).unwrap(), b"test");
 }
+
+// --- A collection as people really keep it ---------------------------------
+
+#[test]
+fn app_and_hidden_folders_are_not_counted_as_photos() {
+    let mut env = build_env();
+    env.svc.scan_volume("fake:A").unwrap();
+    let before = env.svc.store.count_photos().unwrap();
+    for dir in [
+        ".cache",
+        "node_modules/x",
+        "Users/jo/AppData/Local",
+        "Vakantie/appdata",
+    ] {
+        let dir = env.drive_a.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(env.drive_a.join(ON_A), dir.join("x.jpg")).unwrap();
+    }
+    env.svc.scan_volume("fake:A").unwrap();
+    // Only the folder that merely is called "appdata" counts.
+    assert_eq!(env.svc.store.count_photos().unwrap(), before + 1);
+}
+
+#[test]
+fn a_card_searched_in_the_background_is_not_read_again() {
+    let mut env = build_env();
+    env.svc.refresh_volumes().unwrap();
+    env.svc
+        .card_scan_job("fake:card", false)
+        .unwrap()
+        .unwrap()
+        .run()
+        .unwrap();
+    assert!(env.svc.card_scan_job("fake:card", false).unwrap().is_none());
+    assert!(!env.svc.scan_card("fake:card").unwrap().photos.is_empty());
+}

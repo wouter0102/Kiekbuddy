@@ -53,6 +53,24 @@ pub struct ScanStats {
     pub skipped_locked_dirs: usize,
 }
 
+/// Folders programs keep for themselves: hidden ones (`.cache`), `node_modules`
+/// and a Windows user's `AppData`. Their pictures are not anybody's photos.
+pub(crate) fn is_app_folder(path: &std::path::Path) -> bool {
+    let Some(name) = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    let in_user_folder = || {
+        path.parent()
+            .and_then(|user| user.parent())
+            .and_then(|users| users.file_name())
+            .is_some_and(|n| n.eq_ignore_ascii_case("users"))
+    };
+    name.starts_with('.') || name == "node_modules" || (name == "appdata" && in_user_folder())
+}
+
 fn is_skipped_dir(entry: &DirEntry, is_system: bool) -> bool {
     if entry.depth() == 0 || !entry.file_type().is_dir() {
         return false;
@@ -68,6 +86,9 @@ fn is_skipped_dir(entry: &DirEntry, is_system: bool) -> bool {
         return true;
     }
     if SKIP_ANY.contains(&name.as_str()) || pathing::is_bin_dir(&name) {
+        return true;
+    }
+    if is_app_folder(entry.path()) {
         return true;
     }
     if is_system && entry.depth() == 1 && SKIP_ON_SYSTEM_VOLUME.contains(&name.as_str()) {

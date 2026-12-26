@@ -15,6 +15,7 @@
     onOpenViewer,
     onOpenWizard,
     onDeletePhotos,
+    onAddPhotos,
   }: {
     backend: Backend;
     overview: LibraryOverview | null;
@@ -24,6 +25,7 @@
     onOpenWizard: (volumeId: string | null) => void;
     /** `null` = let the user choose the drive first. */
     onDeletePhotos: (volumeId: string | null) => void;
+    onAddPhotos: () => void;
   } = $props();
 
   let search = $state('');
@@ -611,6 +613,8 @@
           <button class="btn btn-secondary" onclick={clearFilters}>{t('library.clearFilters')}</button>
         {:else}
           <h3>{t('library.emptyLibrary')}</h3>
+          <p>{t('library.addPhotosNote')}</p>
+          <button class="btn btn-primary btn-lg" onclick={onAddPhotos}>{t('library.addPhotos')}</button>
         {/if}
       </div>
     {:else}
