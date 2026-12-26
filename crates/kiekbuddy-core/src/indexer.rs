@@ -450,8 +450,11 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(all.len(), 5, "missing row is kept");
-        let gone = all.iter().find(|p| p.filename == "IMG_0002.JPG").unwrap();
+        assert_eq!(all.len(), 4, "a missing photo is not listed");
+        let gone = store
+            .get_photo_by_path("fake:card", "DCIM/100CANON/IMG_0002.JPG")
+            .unwrap()
+            .expect("its row is kept");
         assert!(gone.missing);
 
         // Re-adding the file clears the missing flag and reuses the row.

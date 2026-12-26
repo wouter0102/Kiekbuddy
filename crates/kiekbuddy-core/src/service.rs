@@ -2236,7 +2236,7 @@ impl AppService {
             limit: Some(500_000),
             ..Default::default()
         })?;
-        if !indexed.is_empty() {
+        if self.store.is_indexed(volume_id)? {
             return Ok(indexed
                 .into_iter()
                 .filter(|p| !pathing::is_in_bin(&p.rel_path))
@@ -2424,7 +2424,7 @@ impl AppService {
             limit: Some(1_000_000),
             ..Default::default()
         })?;
-        let here: Vec<(String, u64, Option<String>)> = if indexed.is_empty() {
+        let here: Vec<(String, u64, Option<String>)> = if !self.store.is_indexed(volume_id)? {
             self.scan_card(volume_id)?
                 .photos
                 .into_iter()
@@ -2519,12 +2519,19 @@ impl AppService {
                     self.forget_removed(volume_id, rel);
                     report.removed.push(rel.clone());
                 }
-                Err(reason) => report.kept.push(CleanupCheck {
-                    rel_path: rel.clone(),
-                    filename: rel.rsplit('/').next().unwrap_or(rel).to_string(),
-                    ok: false,
-                    reason: reason.to_string(),
-                }),
+                Err(reason) => {
+                    crate::logging::warn(format!("not deleted: {rel}: {reason}"));
+                    // Already gone (not by us): stop showing it.
+                    if reason == "missing_on_source" && root.is_dir() {
+                        self.forget_removed(volume_id, rel);
+                    }
+                    report.kept.push(CleanupCheck {
+                        rel_path: rel.clone(),
+                        filename: rel.rsplit('/').next().unwrap_or(rel).to_string(),
+                        ok: false,
+                        reason: reason.to_string(),
+                    })
+                }
             }
         }
         self.invalidate_card_cache();
@@ -2573,7 +2580,7 @@ impl AppService {
             ..Default::default()
         })?;
         let candidates: Vec<(String, String, Option<String>, u64, Option<String>)> =
-            if !indexed.is_empty() {
+            if self.store.is_indexed(volume_id)? {
                 indexed
                     .into_iter()
                     .filter(|p| !pathing::is_in_bin(&p.rel_path))

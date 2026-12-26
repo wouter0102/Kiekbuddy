@@ -795,7 +795,7 @@ impl Store {
 
     /// Library query with filters. Order: newest capture date first, unknown dates last.
     pub fn list_photos(&self, filter: &PhotoFilter) -> CoreResult<Vec<Photo>> {
-        let mut sql = format!("SELECT {} FROM photos p WHERE 1=1", photo_cols());
+        let mut sql = format!("SELECT {} FROM photos p WHERE p.missing = 0", photo_cols());
         let mut args: Vec<Value> = Vec::new();
         if let Some(album_id) = filter.album_id {
             sql.push_str(" AND EXISTS (SELECT 1 FROM album_photos apf WHERE apf.photo_id = p.id AND apf.album_id = ?)");
@@ -878,6 +878,15 @@ impl Store {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), photo_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Whether this drive's photos were ever read, also when none are left.
+    pub fn is_indexed(&self, volume_id: &str) -> CoreResult<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM photos WHERE volume_id = ?1)",
+            [volume_id],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn count_photos(&self) -> CoreResult<i64> {
@@ -1646,10 +1655,9 @@ mod tests {
         // mark missing: only photos with last_seen before scan start
         let n = s.mark_missing_before("v1", "2026-12-21T10:00:02Z").unwrap();
         assert_eq!(n, 1);
-        let all = s.list_photos(&PhotoFilter::default()).unwrap();
-        // list_photos includes missing flag but not filter; count_photos excludes missing
+        // Missing photos are kept as rows but never listed or counted.
         assert_eq!(s.count_photos().unwrap(), 1);
-        assert!(all.iter().any(|p| p.missing));
+        assert_eq!(s.list_photos(&PhotoFilter::default()).unwrap().len(), 1);
     }
 
     #[test]

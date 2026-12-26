@@ -1723,3 +1723,33 @@ fn stopping_keeps_the_photos_that_were_not_reached() {
     // A task begun after the stop runs normally.
     assert!(env.svc.cleanup_verify("fake:card", &[DUP.into()]).is_ok());
 }
+
+#[test]
+fn a_deleted_photo_leaves_every_list_until_it_is_put_back() {
+    let mut env = build_env();
+    env.svc.scan_volume("fake:A").unwrap();
+    let all = PhotoFilter::default();
+    env.svc
+        .delete_files("fake:A", &[ON_A.into()], false)
+        .unwrap();
+    assert!(env.svc.library(&all).unwrap().is_empty());
+    // An emptied drive is still a known one: it is not read from scratch.
+    assert!(env.svc.cleanup_scan("fake:A").unwrap().is_empty());
+
+    env.svc.restore_deleted("fake:A", &[ON_A.into()]).unwrap();
+    assert_eq!(env.svc.library(&all).unwrap().len(), 1);
+    assert_eq!(env.svc.cleanup_scan("fake:A").unwrap().len(), 1);
+}
+
+#[test]
+fn a_photo_removed_outside_the_app_disappears_when_deleting_it() {
+    let mut env = build_env();
+    env.svc.scan_volume("fake:A").unwrap();
+    fs::remove_file(env.drive_a.join(ON_A)).unwrap();
+    let report = env
+        .svc
+        .delete_files("fake:A", &[ON_A.into()], false)
+        .unwrap();
+    assert_eq!(report.kept[0].reason, "missing_on_source");
+    assert!(env.svc.library(&PhotoFilter::default()).unwrap().is_empty());
+}
