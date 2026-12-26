@@ -254,7 +254,11 @@
 
   let cleanupAction = $state<'remove' | 'unwanted'>('remove');
 
+  /** Where Free up space was opened from: Back and Cancel return there. */
+  let cleanupFrom = $state<Route>('start');
+
   function openCleanup(volumeId: string | null = null, action: 'remove' | 'unwanted' = 'remove') {
+    cleanupFrom = route;
     cleanupVolumeId = volumeId;
     cleanupAction = action;
     go('cleanup');
@@ -441,7 +445,7 @@
       {:else if route === 'drives'}
         <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} onOpenCleanup={openCleanup} />
       {:else if route === 'cleanup' && backend}
-        <Cleanup {backend} onDelete={askDelete} volumes={overview?.volumes ?? []} initialVolumeId={cleanupVolumeId} initialAction={cleanupAction} onBack={() => go('start')} />
+        <Cleanup {backend} onDelete={askDelete} volumes={overview?.volumes ?? []} initialVolumeId={cleanupVolumeId} initialAction={cleanupAction} onBack={() => go(cleanupFrom)} onHome={() => go('start')} />
       {:else if route === 'help'}
         <Help {backend} {settings} />
       {:else if route === 'settings'}

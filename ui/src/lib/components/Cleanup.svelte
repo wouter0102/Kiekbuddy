@@ -14,6 +14,7 @@
     initialVolumeId = null,
     initialAction = 'remove',
     onBack,
+    onHome,
     onDelete,
   }: {
     backend: Backend;
@@ -22,6 +23,7 @@
     /** `unwanted` with a drive goes straight to choosing photos. */
     initialAction?: 'remove' | 'unwanted';
     onBack: () => void;
+    onHome: () => void;
     onDelete: (request: DeleteRequest) => void;
   } = $props();
 
@@ -29,6 +31,8 @@
   let step = $state<Step>(initialAction === 'unwanted' && initialVolumeId ? 'unwanted' : 'hub');
   let volumeId = $state<string | null>(initialVolumeId);
   let driveAction = $state<'remove' | 'unwanted' | 'duplicates'>(initialAction);
+  // Came straight from "choose photos to delete": the first screen was never seen.
+  const openedOnPhotos = initialAction === 'unwanted' && initialVolumeId != null;
   let unwantedVolume = $state<string | null>(initialAction === 'unwanted' ? initialVolumeId : null);
   let photos = $state<CleanupPhoto[]>([]);
   let loading = $state(false);
@@ -250,7 +254,7 @@
 
 <div class="screen cleanup-screen">
   <header class="topbar">
-    <button type="button" class="brand" onclick={onBack} aria-label="Kiekbuddy"><span class="brand-mark" aria-hidden="true">▣</span><span>Kiekbuddy</span></button>
+    <button type="button" class="brand" onclick={onHome} aria-label="Kiekbuddy"><span class="brand-mark" aria-hidden="true">▣</span><span>Kiekbuddy</span></button>
     <div class="topbar-right"></div>
   </header>
 
@@ -405,7 +409,7 @@
       <div class="callout ok" style="margin: 18px 0">{t('cleanup.doneCheck', { removed, kept })}</div>
       {#if isCard}<div class="callout info"><strong>{t('cleanup.cameraSafeTitle')}</strong><br><span class="small">{t('cleanup.cameraSafeBody')}</span></div>{/if}
       <div class="row wrap" style="margin-top: 20px">
-        <button type="button" class="btn btn-secondary" onclick={onBack}>{t('cleanup.backHome')}</button>
+        <button type="button" class="btn btn-secondary" onclick={onHome}>{t('cleanup.backHome')}</button>
       </div>
 
     {:else if step === 'duplicates'}
@@ -479,7 +483,7 @@
     {#if unwantedVolume}
       {#key unwantedVolume}
         <div hidden={step !== 'unwanted'}>
-          <Unwanted {backend} volumeId={unwantedVolume} {onDelete} onChanged={forgetLists} onBack={() => (step = 'hub')} />
+          <Unwanted {backend} volumeId={unwantedVolume} {onDelete} onChanged={forgetLists} onBack={openedOnPhotos ? onBack : () => (step = 'hub')} />
         </div>
       {/key}
     {/if}
