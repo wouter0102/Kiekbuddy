@@ -861,7 +861,15 @@ impl Store {
             args.push(Value::Text(pat.clone()));
             args.push(Value::Text(pat));
         }
-        sql.push_str(" ORDER BY (p.taken_local IS NULL), p.taken_local DESC, p.id DESC");
+        // Undated photos stay together per folder: the folder is often the only
+        // clue to what they are. (`rtrim(..)` is the path without the file name.)
+        sql.push_str(
+            " ORDER BY (p.taken_local IS NULL), p.taken_local DESC,
+              CASE WHEN p.taken_local IS NULL THEN p.volume_id END,
+              CASE WHEN p.taken_local IS NULL
+                   THEN lower(rtrim(p.rel_path, replace(p.rel_path, '/', ''))) END,
+              p.id DESC",
+        );
         let limit = filter.limit.unwrap_or(crate::DEFAULT_LIBRARY_LIMIT).max(1);
         let offset = filter.offset.unwrap_or(0).max(0);
         sql.push_str(" LIMIT ? OFFSET ?");

@@ -1645,15 +1645,44 @@ fn app_and_hidden_folders_are_not_counted_as_photos() {
 }
 
 #[test]
-fn a_card_searched_in_the_background_is_not_read_again() {
+fn work_on_the_side_sees_the_same_drives_and_library() {
     let mut env = build_env();
     env.svc.refresh_volumes().unwrap();
-    env.svc
-        .card_scan_job("fake:card", false)
+    env.svc.scan_volume("fake:A").unwrap();
+    let store = kiekbuddy_core::db::Store::open_in_memory().unwrap();
+    let worker = env.svc.worker(store);
+    assert_eq!(worker.roots, env.svc.roots);
+    assert!(!worker.scan_card("fake:card").unwrap().photos.is_empty());
+    assert_eq!(
+        env.svc.locate_folder(&env.card_dir.join("DCIM")),
+        Some(("fake:card".to_string(), "DCIM".to_string()))
+    );
+}
+
+#[test]
+fn undated_photos_are_listed_folder_by_folder() {
+    let mut env = build_env();
+    for rel in ["u/a/1.jpg", "u/a/sub/2.jpg", "u/a/3.jpg"] {
+        let file = env.drive_a.join(rel);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, rel).unwrap();
+    }
+    env.svc.scan_volume("fake:A").unwrap();
+    let folders: Vec<String> = env
+        .svc
+        .library(&kiekbuddy_core::model::PhotoFilter {
+            unknown_date: true,
+            ..Default::default()
+        })
         .unwrap()
-        .unwrap()
-        .run()
-        .unwrap();
-    assert!(env.svc.card_scan_job("fake:card", false).unwrap().is_none());
-    assert!(!env.svc.scan_card("fake:card").unwrap().photos.is_empty());
+        .into_iter()
+        .map(|i| {
+            i.photo
+                .rel_path
+                .rsplit_once('/')
+                .map_or(String::new(), |p| p.0.into())
+        })
+        .filter(|dir| dir.starts_with("u/"))
+        .collect();
+    assert_eq!(folders, ["u/a", "u/a", "u/a/sub"]);
 }

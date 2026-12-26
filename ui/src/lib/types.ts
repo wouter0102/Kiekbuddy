@@ -431,6 +431,8 @@ export interface Backend {
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null, destination_folder?: string | null): Promise<Job>;
   run_job(job_id: string): Promise<RunOutcome>;
   unfinished_job(): Promise<UnfinishedJob | null>;
+  show_in_folder(photo_id: number): Promise<void>;
+  pictures_folder(): Promise<[string, string] | null>;
   delete_overview(volume_id: string): Promise<DeleteOverview>;
   delete_files(volume_id: string, rel_paths: string[], permanent: boolean): Promise<DeleteReport>;
   restore_deleted(volume_id: string, rel_paths: string[]): Promise<string[]>;

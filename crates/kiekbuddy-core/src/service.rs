@@ -255,28 +255,6 @@ struct CardScanSlot {
 }
 type CardScanCache = std::sync::Arc<std::sync::Mutex<CardScanSlot>>;
 
-/// A card search that runs without holding the service, so the rest of the app
-/// keeps responding while a large card or drive is read.
-pub struct CardScanJob {
-    volume_id: String,
-    volume_name: String,
-    root: PathBuf,
-    generation: u64,
-    cache: CardScanCache,
-}
-
-impl CardScanJob {
-    pub fn run(self) -> CoreResult<()> {
-        let scan = AppService::read_card(&self.root, &self.volume_id, self.volume_name)?;
-        if let Ok(mut slot) = self.cache.lock() {
-            if slot.generation == self.generation {
-                slot.last = Some((self.volume_id, std::time::Instant::now(), scan));
-            }
-        }
-        Ok(())
-    }
-}
-
 pub struct AppService {
     pub store: Store,
     pub platform: PlatformHandles,
@@ -409,6 +387,34 @@ impl AppService {
             cache_pruning: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_volume_summary: None,
         }
+    }
+
+    /// A second service with its own database connection, for work that reads
+    /// or changes many files. It runs without holding this one, so browsing and
+    /// drive polling carry on meanwhile.
+    pub fn worker(&self, store: Store) -> AppService {
+        let mut worker = AppService::new(store, self.platform.clone(), self.cache_dir.clone());
+        worker.roots = self.roots.clone();
+        worker.card_like = self.card_like.clone();
+        worker.card_scan_cache = self.card_scan_cache.clone();
+        worker.cache_bytes = self.cache_bytes.clone();
+        worker.cache_bytes_known = self.cache_bytes_known.clone();
+        worker.cache_pruning = self.cache_pruning.clone();
+        worker
+    }
+
+    /// Where `folder` is on the connected drives: volume and relative path.
+    pub fn locate_folder(&self, folder: &Path) -> Option<(String, String)> {
+        if !folder.is_dir() {
+            return None;
+        }
+        let (id, root) = self
+            .roots
+            .iter()
+            .filter(|(_, root)| folder.starts_with(root))
+            .max_by_key(|(_, root)| root.components().count())?;
+        let rel = pathing::normalize_rel(&folder.strip_prefix(root).ok()?.to_string_lossy());
+        (!rel.is_empty()).then(|| (id.clone(), rel))
     }
 
     /// Thumbnail/preview cache cap (3 GB): disposable and rebuildable.
@@ -1450,13 +1456,20 @@ impl AppService {
             return Ok(scan);
         }
         let root = self.cleanup_root(volume_id)?;
+        let generation = self
+            .card_scan_cache
+            .lock()
+            .map_or(0, |slot| slot.generation);
         let scan = Self::read_card(&root, volume_id, self.volume_name(volume_id)?)?;
         if let Ok(mut slot) = self.card_scan_cache.lock() {
-            slot.last = Some((
-                volume_id.to_string(),
-                std::time::Instant::now(),
-                scan.clone(),
-            ));
+            // Files may have changed while the card was being read.
+            if slot.generation == generation {
+                slot.last = Some((
+                    volume_id.to_string(),
+                    std::time::Instant::now(),
+                    scan.clone(),
+                ));
+            }
         }
         Ok(scan)
     }
@@ -1473,41 +1486,6 @@ impl AppService {
             .get_volume(volume_id)?
             .map(|v| v.display_name())
             .unwrap_or_else(|| volume_id.to_string()))
-    }
-
-    /// The card search that still has to happen, if any. `only_unindexed`: the
-    /// caller uses the library index when the drive has one.
-    pub fn card_scan_job(
-        &self,
-        volume_id: &str,
-        only_unindexed: bool,
-    ) -> CoreResult<Option<CardScanJob>> {
-        if self.cached_card_scan(volume_id).is_some() {
-            return Ok(None);
-        }
-        if only_unindexed
-            && !self
-                .store
-                .list_photos(&PhotoFilter {
-                    volume_id: Some(volume_id.to_string()),
-                    limit: Some(1),
-                    ..Default::default()
-                })?
-                .is_empty()
-        {
-            return Ok(None);
-        }
-        let generation = self
-            .card_scan_cache
-            .lock()
-            .map_or(0, |slot| slot.generation);
-        Ok(Some(CardScanJob {
-            volume_id: volume_id.to_string(),
-            volume_name: self.volume_name(volume_id)?,
-            root: self.cleanup_root(volume_id)?,
-            generation,
-            cache: self.card_scan_cache.clone(),
-        }))
     }
 
     fn read_card(root: &Path, volume_id: &str, volume_name: String) -> CoreResult<CardScan> {

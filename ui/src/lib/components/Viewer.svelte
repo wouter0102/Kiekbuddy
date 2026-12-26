@@ -108,6 +108,15 @@
     return new Blob([bytes], { type: mime });
   }
 
+  async function showInFolder() {
+    if (!cur) return;
+    try {
+      await backend.show_in_folder(cur.photo.id);
+    } catch (e) {
+      toast(errorMessage(e), 'err');
+    }
+  }
+
   async function openExternal() {
     const p = cur?.photo;
     if (!p) return;
@@ -588,6 +597,9 @@
           <span class="v">
             <div class="info-filename">{cur.photo.filename}</div>
             <div class="path">{cur.photo.rel_path}</div>
+            {#if cur.volume_online}
+              <button class="vbtn" style="margin-top: 8px" onclick={showInFolder}>📁 {t('viewer.showInFolder')}</button>
+            {/if}
           </span>
         </div>
         <div class="info-row">

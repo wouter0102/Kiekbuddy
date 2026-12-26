@@ -38,6 +38,7 @@
   let gone = $state<Set<string>>(new Set());
   let show = $state<'all' | 'unsaved' | 'saved' | 'chosen'>('all');
   let dayPages = $state(1);
+  let groupBy = $state<'day' | 'folder'>('day');
   let perDay = $state<Record<string, number>>({});
   let preview = $state<CleanupPhoto | null>(null);
 
@@ -47,15 +48,21 @@
       show === 'all' ? true : show === 'chosen' ? picked.has(p.rel_path) : saved.has(p.rel_path) === (show === 'saved'),
     ),
   );
-  const days = $derived.by(() => {
+  const keyOf = (p: CleanupPhoto) =>
+    groupBy === 'day' ? (p.taken_local ?? '').slice(0, 10) : p.rel_path.split('/').slice(0, -1).join('/');
+  const label = (key: string) =>
+    groupBy === 'day'
+      ? key ? formatDate(key) : t('common.unknownDate')
+      : key ? key.split('/').join(' › ') : t('unwanted.topFolder');
+  const groups = $derived.by(() => {
     const map = new Map<string, CleanupPhoto[]>();
     for (const p of shown) {
-      const day = (p.taken_local ?? '').slice(0, 10);
-      const list = map.get(day);
+      const key = keyOf(p);
+      const list = map.get(key);
       if (list) list.push(p);
-      else map.set(day, [p]);
+      else map.set(key, [p]);
     }
-    return [...map].sort(([a], [b]) => b.localeCompare(a));
+    return [...map].sort(([a], [b]) => (groupBy === 'day' ? b.localeCompare(a) : a.localeCompare(b)));
   });
   const chosen = $derived(present.filter((p) => picked.has(p.rel_path)));
   const onlyCount = $derived(chosen.filter((p) => !saved.has(p.rel_path)).length);
@@ -148,16 +155,25 @@
     </button>
   </div>
 
+  <div class="row wrap" style="margin-top: 10px">
+    <span class="small muted">{t('unwanted.groupBy')}</span>
+    {#each [['day', t('unwanted.byDay')], ['folder', t('unwanted.byFolder')]] as [key, name] (key)}
+      <button type="button" class="chip" class:active={groupBy === key} aria-pressed={groupBy === key} onclick={() => { groupBy = key as typeof groupBy; dayPages = 1; }}>{name}</button>
+    {/each}
+  </div>
+
   {#if shown.length === 0}
     <div class="empty"><h3>{t('cleanup.emptyFilter')}</h3></div>
   {/if}
-  {#each days.slice(0, dayPages * DAYS_PER_PAGE) as [day, list] (day)}
-    {@const limit = perDay[day] ?? FIRST}
+  {#each groups.slice(0, dayPages * DAYS_PER_PAGE) as [key, list] (`${groupBy}:${key}`)}
+    {@const limit = perDay[`${groupBy}:${key}`] ?? FIRST}
     <section>
       <div class="row between wrap" style="margin: 20px 0 10px">
-        <h2 style="margin: 0; font-size: 21px">{day ? formatDate(day) : t('common.unknownDate')} <span class="small muted">{photoCount(list.length)}</span></h2>
+        <h2 style="margin: 0; font-size: 21px; overflow-wrap: anywhere">{label(key)} <span class="small muted">{photoCount(list.length)}</span></h2>
         <button type="button" class="btn btn-secondary btn-sm" onclick={() => toggleMany(list)}>
-          {list.every((p) => picked.has(p.rel_path)) ? t('unwanted.unchooseDay') : t('unwanted.chooseDay')}
+          {list.every((p) => picked.has(p.rel_path))
+            ? groupBy === 'day' ? t('unwanted.unchooseDay') : t('unwanted.unchooseFolder')
+            : groupBy === 'day' ? t('unwanted.chooseDay') : t('unwanted.chooseFolder')}
         </button>
       </div>
       <div class="unwanted-grid">
@@ -177,14 +193,14 @@
         {/each}
       </div>
       {#if list.length > limit}
-        <button type="button" class="back-link" onclick={() => (perDay = { ...perDay, [day]: limit + STEP })}>{t('unwanted.showMore', { n: list.length - limit })}</button>
+        <button type="button" class="back-link" onclick={() => (perDay = { ...perDay, [`${groupBy}:${key}`]: limit + STEP })}>{t('unwanted.showMore', { n: list.length - limit })}</button>
       {:else if limit > FIRST && list.length > FIRST}
-        <button type="button" class="back-link" onclick={() => (perDay = { ...perDay, [day]: FIRST })}>{t('unwanted.showFewer')}</button>
+        <button type="button" class="back-link" onclick={() => (perDay = { ...perDay, [`${groupBy}:${key}`]: FIRST })}>{t('unwanted.showFewer')}</button>
       {/if}
     </section>
   {/each}
-  {#if days.length > dayPages * DAYS_PER_PAGE}
-    <div class="center" style="margin-top: 18px"><button type="button" class="btn btn-secondary" onclick={() => dayPages++}>{t('unwanted.moreDays')}</button></div>
+  {#if groups.length > dayPages * DAYS_PER_PAGE}
+    <div class="center" style="margin-top: 18px"><button type="button" class="btn btn-secondary" onclick={() => dayPages++}>{groupBy === 'day' ? t('unwanted.moreDays') : t('unwanted.moreFolders')}</button></div>
   {/if}
 
   <div class="footer">

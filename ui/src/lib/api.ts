@@ -56,6 +56,8 @@ export async function getBackend(): Promise<Backend> {
         call('start_ingest', { volume_id, selected, album_id, keep_duplicates, destination_volume_id, destination_folder }),
       run_job: (job_id: string) => call('run_job', { job_id }),
       unfinished_job: () => call('unfinished_job'),
+      show_in_folder: (photo_id: number) => call('show_in_folder', { photo_id }),
+      pictures_folder: () => call('pictures_folder'),
       delete_overview: (volume_id: string) => call('delete_overview', { volume_id }),
       delete_files: (volume_id: string, rel_paths: string[], permanent: boolean) => call('delete_files', { volume_id, rel_paths, permanent }),
       restore_deleted: (volume_id: string, rel_paths: string[]) => call('restore_deleted', { volume_id, rel_paths }),

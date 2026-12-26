@@ -87,7 +87,10 @@
   function monthKey(item: LibraryItem): string {
     const y = item.photo.taken_year;
     const m = item.photo.taken_month;
-    return y != null && m != null ? `${y}-${String(m).padStart(2, '0')}` : 'unknown';
+    if (y != null && m != null) return `${y}-${String(m).padStart(2, '0')}`;
+    // Undated photos: one group per folder, the only clue to what they are.
+    const { volume_id, rel_path } = item.photo;
+    return `unknown|${volume_id}|${rel_path.split('/').slice(0, -1).join('/').toLowerCase()}`;
   }
 
   let filterSeq = 0;
@@ -114,8 +117,9 @@
   ) {
     const key = monthKey(item);
     if (key !== state.lastKey || state.lastHeader < 0) {
-      let label = unknownLabel;
-      if (key !== 'unknown') {
+      const folder = item.photo.rel_path.split('/').slice(0, -1).join(' › ');
+      let label = `${unknownLabel} · ${folder || item.volume_name}`;
+      if (!key.startsWith('unknown|')) {
         const [yy, mm] = key.split('-').map(Number);
         const txt = formatMonth(yy, mm);
         label = txt.charAt(0).toUpperCase() + txt.slice(1);

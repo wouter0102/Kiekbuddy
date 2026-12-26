@@ -101,22 +101,26 @@ where
     .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
-/// Search a card before taking the service lock for the command that needs it,
-/// so browsing and drive polling carry on meanwhile.
-async fn search_card_first(
-    state: &State<'_, Shared>,
-    volume_id: &str,
-    only_unindexed: bool,
-) -> Result<(), WireError> {
-    let id = volume_id.to_string();
-    let job = run_blocking(state, move |s| s.card_scan_job(&id, only_unindexed)).await?;
-    if let Some(job) = job {
-        tauri::async_runtime::spawn_blocking(move || job.run())
-            .await
-            .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
-            .map_err(WireError::from)?;
-    }
-    Ok(())
+/// Like [`run_blocking`], for work on many files (searching, hashing,
+/// deleting): it gets its own service, so the shared lock is only held briefly.
+async fn run_on_worker<T, F>(state: &State<'_, Shared>, f: F) -> Result<T, WireError>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut AppService) -> CoreResult<T> + Send + 'static,
+{
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut worker = {
+            let guard = shared
+                .lock()
+                .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+            let store = Store::open(&guard.db_path).map_err(WireError::from)?;
+            guard.svc.worker(store)
+        };
+        f(&mut worker).map_err(WireError::from)
+    })
+    .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
 fn data_url(bytes: Vec<u8>, mime: &str) -> String {
@@ -408,8 +412,7 @@ async fn cleanup_scan(
     state: State<'_, Shared>,
     volume_id: String,
 ) -> Result<Vec<CleanupPhoto>, WireError> {
-    search_card_first(&state, &volume_id, true).await?;
-    run_blocking(&state, move |s| s.cleanup_scan(&volume_id)).await
+    run_on_worker(&state, move |s| s.cleanup_scan(&volume_id)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -418,7 +421,7 @@ async fn cleanup_verify(
     volume_id: String,
     rel_paths: Vec<String>,
 ) -> Result<Vec<CleanupCheck>, WireError> {
-    run_blocking(&state, move |s| s.cleanup_verify(&volume_id, &rel_paths)).await
+    run_on_worker(&state, move |s| s.cleanup_verify(&volume_id, &rel_paths)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -427,7 +430,7 @@ async fn cleanup_remove(
     volume_id: String,
     rel_paths: Vec<String>,
 ) -> Result<CleanupReport, WireError> {
-    run_blocking(&state, move |s| s.cleanup_remove(&volume_id, &rel_paths)).await
+    run_on_worker(&state, move |s| s.cleanup_remove(&volume_id, &rel_paths)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -435,8 +438,7 @@ async fn delete_overview(
     state: State<'_, Shared>,
     volume_id: String,
 ) -> Result<DeleteOverview, WireError> {
-    search_card_first(&state, &volume_id, true).await?;
-    run_blocking(&state, move |s| s.delete_overview(&volume_id)).await
+    run_on_worker(&state, move |s| s.delete_overview(&volume_id)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -446,7 +448,7 @@ async fn delete_files(
     rel_paths: Vec<String>,
     permanent: bool,
 ) -> Result<DeleteReport, WireError> {
-    run_blocking(&state, move |s| {
+    run_on_worker(&state, move |s| {
         s.delete_files(&volume_id, &rel_paths, permanent)
     })
     .await
@@ -458,7 +460,7 @@ async fn restore_deleted(
     volume_id: String,
     rel_paths: Vec<String>,
 ) -> Result<Vec<String>, WireError> {
-    run_blocking(&state, move |s| s.restore_deleted(&volume_id, &rel_paths)).await
+    run_on_worker(&state, move |s| s.restore_deleted(&volume_id, &rel_paths)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -466,7 +468,7 @@ async fn duplicates_scan(
     state: State<'_, Shared>,
     volume_id: String,
 ) -> Result<Vec<DuplicateGroup>, WireError> {
-    run_blocking(&state, move |s| s.duplicates_scan(&volume_id)).await
+    run_on_worker(&state, move |s| s.duplicates_scan(&volume_id)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -477,7 +479,7 @@ async fn duplicates_rename(
     new_name: String,
     group: Vec<String>,
 ) -> Result<String, WireError> {
-    run_blocking(&state, move |s| {
+    run_on_worker(&state, move |s| {
         s.duplicates_rename(&volume_id, &rel_path, &new_name, &group)
     })
     .await
@@ -490,7 +492,7 @@ async fn duplicates_remove(
     keep_rel: String,
     remove_rels: Vec<String>,
 ) -> Result<CleanupReport, WireError> {
-    run_blocking(&state, move |s| {
+    run_on_worker(&state, move |s| {
         s.duplicates_remove(&volume_id, &keep_rel, &remove_rels)
     })
     .await
@@ -498,8 +500,7 @@ async fn duplicates_remove(
 
 #[tauri::command(rename_all = "snake_case")]
 async fn card_scan(state: State<'_, Shared>, volume_id: String) -> Result<CardScan, WireError> {
-    search_card_first(&state, &volume_id, false).await?;
-    run_blocking(&state, move |s| s.scan_card(&volume_id)).await
+    run_on_worker(&state, move |s| s.scan_card(&volume_id)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -511,8 +512,7 @@ async fn plan_ingest(
     destination_volume_id: Option<String>,
     destination_folder: Option<String>,
 ) -> Result<IngestPlan, WireError> {
-    search_card_first(&state, &volume_id, false).await?;
-    run_blocking(&state, move |s| {
+    run_on_worker(&state, move |s| {
         s.plan_ingest_to_folder(
             &volume_id,
             selected.as_deref(),
@@ -534,8 +534,7 @@ async fn start_ingest(
     keep_duplicates: Vec<String>,
     destination_folder: Option<String>,
 ) -> Result<Job, WireError> {
-    search_card_first(&state, &volume_id, false).await?;
-    run_blocking(&state, move |s| {
+    run_on_worker(&state, move |s| {
         s.start_ingest_to_folder(
             &volume_id,
             selected.as_deref(),
@@ -899,6 +898,38 @@ async fn open_photo_external(state: State<'_, Shared>, photo_id: i64) -> Result<
     open_path_with_default_app(&path)
 }
 
+/// Show a photo's folder in the file manager; on Windows with the photo selected.
+#[tauri::command(rename_all = "snake_case")]
+async fn show_in_folder(state: State<'_, Shared>, photo_id: i64) -> Result<(), WireError> {
+    let path = run_blocking(&state, move |s| s.photo_file_path(photo_id)).await?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer wants the quotes after the comma; names cannot contain quotes.
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| WireError::from(CoreError::Io(e)))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        open_path_with_default_app(path.parent().unwrap_or(&path))
+    }
+}
+
+/// The user's Pictures folder, as a place that can be added to the library.
+#[tauri::command(rename_all = "snake_case")]
+async fn pictures_folder(
+    app: tauri::AppHandle,
+    state: State<'_, Shared>,
+) -> Result<Option<(String, String)>, WireError> {
+    let Ok(folder) = app.path().picture_dir() else {
+        return Ok(None);
+    };
+    run_blocking(&state, move |s| Ok(s.locate_folder(&folder))).await
+}
+
 /// Open a file with its default app. No command shell is involved, so
 /// characters such as `&` in a file name are just part of the name.
 #[cfg(target_os = "windows")]
@@ -1213,6 +1244,8 @@ fn main() {
             log_path,
             open_external,
             open_photo_external,
+            show_in_folder,
+            pictures_folder,
             app_version,
             check_update,
             install_update,

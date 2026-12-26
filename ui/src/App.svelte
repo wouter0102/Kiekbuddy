@@ -7,6 +7,7 @@
   import Cleanup from './lib/components/Cleanup.svelte';
   import Viewer from './lib/components/Viewer.svelte';
   import DeleteFlow from './lib/components/DeleteFlow.svelte';
+  import AddPhotos from './lib/components/AddPhotos.svelte';
   import IngestWizard from './lib/components/IngestWizard.svelte';
   import Drives from './lib/components/Drives.svelte';
   import Help from './lib/components/Help.svelte';
@@ -17,7 +18,7 @@
   import { indexing, startIndexing, updateScanProgress, dismissIndexing, activeScanText, scanSummaryText } from './lib/state/indexing.svelte';
   import { volumeDisplayName } from './lib/format';
 
-  type Route = 'start' | 'home' | 'drives' | 'help' | 'settings' | 'cleanup';
+  type Route = 'start' | 'home' | 'drives' | 'help' | 'settings' | 'cleanup' | 'add';
 
   let backend = $state<Backend | null>(null);
   let bootError = $state<string | null>(null);
@@ -213,8 +214,8 @@
       .filter((id) => online.has(id) && !checked.has(id))
       .map((id) => ({ id, name: volumeDisplayName(online.get(id)!, t('common.driveFallback')), scope: '' }));
     if (targets.length === 0 || wizardOpen) return;
-    if (route === 'settings') {
-      // Settings counts the drives itself when they are saved.
+    if (route === 'settings' || route === 'add') {
+      // These screens count the drives itself when they are saved.
       for (const x of targets) checked.add(x.id);
       return;
     }
@@ -235,7 +236,12 @@
     if (!summary.failed) dismissIndexing();
   }
 
-  function addPhotos() {
+  async function addPhotos() {
+    // With a PIN, choosing locations stays behind it.
+    if (backend && !(await backend.pin_is_set().catch(() => true))) {
+      go('add');
+      return;
+    }
     settingsStart = 'locations';
     go('settings');
   }
@@ -399,7 +405,7 @@
       </div>
     {/if}
 
-    {#if route !== 'settings' && indexing.items.length > 0 && !indexing.dismissed}
+    {#if route !== 'settings' && route !== 'add' && indexing.items.length > 0 && !indexing.dismissed}
       <div class="update-strip indexing-strip" role="status" aria-live="polite">
         {#if indexing.running}<span class="spinner" style="width: 20px; height: 20px"></span>{/if}
         <span class="grow">
@@ -430,6 +436,8 @@
           onAddPhotos={addPhotos}
           onDeletePhotos={(volumeId) => openCleanup(volumeId, 'unwanted')}
         />
+      {:else if route === 'add' && backend}
+        <AddPhotos {backend} volumes={overview?.volumes ?? []} {onChanged} onBack={() => go('home')} onDone={() => { dataVersion++; go('home'); }} />
       {:else if route === 'drives'}
         <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} onOpenCleanup={openCleanup} />
       {:else if route === 'cleanup' && backend}

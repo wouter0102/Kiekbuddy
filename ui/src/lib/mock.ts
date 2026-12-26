@@ -696,6 +696,10 @@ export function createMockBackend(): Backend {
     async restore_deleted(_volume_id, rel_paths) {
       return rel_paths;
     },
+    async show_in_folder() {},
+    async pictures_folder() {
+      return ['fake:A', 'Pictures'] as [string, string];
+    },
     async unfinished_job() {
       return null;
     },
