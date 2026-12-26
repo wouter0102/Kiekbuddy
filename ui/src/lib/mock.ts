@@ -686,6 +686,9 @@ export function createMockBackend(): Backend {
       jobs.unshift(view);
       return { ...job };
     },
+    async has_bin(volume_id) {
+      return volume_id !== 'fake:card';
+    },
     async delete_overview(volume_id) {
       const card = (cardPhotos.get(volume_id) ?? []).length > 0;
       return { has_bin: !card, saved: (cardPhotos.get(volume_id) ?? []).filter((_, i) => i % 3 === 0).map((p) => p.rel_path) };

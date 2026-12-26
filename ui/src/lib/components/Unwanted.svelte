@@ -16,13 +16,20 @@
     onBack,
     onDelete,
     onChanged,
+    mode = 'delete',
+    onReview,
   }: {
     backend: Backend;
     volumeId: string;
     onBack: () => void;
     onDelete: (request: DeleteRequest) => void;
     onChanged: () => void;
+    /** `saved`: choose photos to remove that are also saved elsewhere. */
+    mode?: 'delete' | 'saved';
+    onReview?: (chosen: CleanupPhoto[], total: number) => void;
   } = $props();
+
+  let search = $state('');
 
   const DAYS_PER_PAGE = 20;
   const FIRST = 8;
@@ -43,11 +50,14 @@
   let preview = $state<CleanupPhoto | null>(null);
 
   const present = $derived(photos.filter((p) => !gone.has(p.rel_path)));
-  const shown = $derived(
-    present.filter((p) =>
-      show === 'all' ? true : show === 'chosen' ? picked.has(p.rel_path) : saved.has(p.rel_path) === (show === 'saved'),
-    ),
-  );
+  const shown = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    return present.filter(
+      (p) =>
+        (!q || p.filename.toLowerCase().includes(q) || p.rel_path.toLowerCase().includes(q)) &&
+        (show === 'all' ? true : show === 'chosen' ? picked.has(p.rel_path) : saved.has(p.rel_path) === (show === 'saved')),
+    );
+  });
   const keyOf = (p: CleanupPhoto) =>
     groupBy === 'day' ? (p.taken_local ?? '').slice(0, 10) : p.rel_path.split('/').slice(0, -1).join('/');
   const label = (key: string) =>
@@ -133,8 +143,8 @@
 </script>
 
 <button type="button" class="back-link" onclick={onBack}>← {t('cleanup.back')}</button>
-<h1>{t('unwanted.title')}</h1>
-<p class="muted">{t('unwanted.sub')}</p>
+<h1>{mode === 'saved' ? t('cleanup.selectTitle') : t('unwanted.title')}</h1>
+<p class="muted">{mode === 'saved' ? t('cleanup.selectSubCard') : t('unwanted.sub')}</p>
 
 {#if failure}<div class="callout err" style="margin-bottom: 14px">{failure}</div>{/if}
 {#if loading}
@@ -142,9 +152,12 @@
 {:else if failure && photos.length === 0}
   <div class="empty"><button type="button" class="btn btn-primary" onclick={load}>{t('common.retry')}</button></div>
 {:else}
+  {#if mode === 'delete'}
   <div class="callout {hasBin ? 'info' : 'warn'}" style="margin-bottom: 14px">
     {#if hasBin}{t('unwanted.binNote')}{:else}<strong>{t('delete.noBin')}</strong> {t('unwanted.noBinNote')}{/if}
   </div>
+  {/if}
+  <input class="input" type="search" style="margin-bottom: 10px; max-width: 420px" placeholder={t('cleanup.searchPlaceholder')} aria-label={t('cleanup.searchLabel')} bind:value={search} oninput={() => (dayPages = 1)} />
   <div class="row wrap">
     {#each [['all', t('cleanup.showAll')], ['unsaved', t('unwanted.unsaved')], ['saved', t('unwanted.saved')], ['chosen', t('unwanted.chosen')]] as [key, label] (key)}
       <button type="button" class="chip" class:active={show === key} aria-pressed={show === key} onclick={() => { show = key as typeof show; dayPages = 1; }}>{label}</button>
@@ -207,13 +220,17 @@
     <span><strong>{t('unwanted.count', { n: chosen.length })}</strong>{#if onlyCount > 0}{' · '}{t('unwanted.onlyCount', { n: onlyCount })}{/if}</span>
     <span class="grow"></span>
     {#if chosen.length > 0}<button type="button" class="btn btn-ghost" onclick={() => (picked = new Set())}>{t('unwanted.chooseNone')}</button>{/if}
-    <button type="button" class="btn btn-danger" disabled={chosen.length === 0} onclick={ask}>{hasBin ? t('delete.toBin') : t('delete.foreverAsk')}</button>
+    {#if mode === 'saved'}
+      <button type="button" class="btn btn-primary" disabled={chosen.length === 0} onclick={() => onReview?.(chosen, present.length)}>{t('cleanup.reviewBtn', { n: chosen.length })}</button>
+    {:else}
+      <button type="button" class="btn btn-danger" disabled={chosen.length === 0} onclick={ask}>{hasBin ? t('delete.toBin') : t('delete.foreverAsk')}</button>
+    {/if}
   </div>
 {/if}
 
 {#if preview}
   {@const p = preview}
-  <PhotoPreview {backend} {volumeId} photo={p} chosen={picked.has(p.rel_path)} chooseLabel={t('unwanted.choose')} unchooseLabel={t('unwanted.unchoose')} onToggle={() => toggle(p.rel_path)} onClose={() => (preview = null)} />
+  <PhotoPreview {backend} {volumeId} photo={p} chosen={picked.has(p.rel_path)} chooseLabel={mode === 'saved' ? t('cleanup.previewSelect') : t('unwanted.choose')} unchooseLabel={mode === 'saved' ? t('cleanup.previewUnselect') : t('unwanted.unchoose')} onToggle={() => toggle(p.rel_path)} onClose={() => (preview = null)} />
 {/if}
 
 <style>
@@ -228,5 +245,5 @@
   .tag { position: absolute; left: 8px; bottom: 8px; border-radius: 999px; padding: 3px 9px; font-size: 12px; font-weight: 800; background: rgba(19, 23, 26, 0.75); color: #fff; }
   .ut.on .tag { background: var(--danger); }
   .zoom { position: absolute; right: 8px; top: 8px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.94); cursor: pointer; }
-  .footer { position: sticky; bottom: 16px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; padding: 14px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow); }
+  .footer { position: sticky; bottom: 72px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; padding: 14px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow); }
 </style>

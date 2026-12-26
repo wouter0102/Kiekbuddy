@@ -2684,15 +2684,27 @@ impl AppService {
         }
     }
 
+    /// Whether deleted files from this drive can go to a Trash / Recycle Bin.
+    pub fn has_bin(&self, volume_id: &str) -> CoreResult<bool> {
+        Ok(self.platform.trash.has_bin(&self.cleanup_root(volume_id)?))
+    }
+
     /// Remove selected duplicate copies, requiring that the kept copy exists and
-    /// has the same content hash. Only individual files are removed.
+    /// has the same content hash. Only individual files are removed. They go to
+    /// the bin; `permanent` is only accepted on a drive without one.
     pub fn duplicates_remove(
         &mut self,
         volume_id: &str,
         keep_rel: &str,
         remove_rels: &[String],
+        permanent: bool,
     ) -> CoreResult<CleanupReport> {
         let root = self.cleanup_root(volume_id)?;
+        if permanent == self.platform.trash.has_bin(&root) {
+            return Err(CoreError::InvalidInput(
+                "the Trash on this drive changed, please look again".to_string(),
+            ));
+        }
         let keep_abs = pathing::safe_join_rel(&root, keep_rel)
             .filter(|p| p.is_file())
             .ok_or_else(|| CoreError::NotFound(format!("kept copy {keep_rel}")))?;
@@ -2732,16 +2744,29 @@ impl AppService {
                 });
                 continue;
             }
-            match std::fs::remove_file(&abs) {
+            let removed = if permanent {
+                std::fs::remove_file(&abs).map_err(|_| "remove_failed")
+            } else {
+                // The resolved path, as Undo looks for it.
+                fs::canonicalize(&abs)
+                    .map_err(|_| "remove_failed")
+                    .and_then(|path| {
+                        self.platform.trash.move_to_bin(&path).map_err(|e| {
+                            crate::logging::warn(format!("not moved to the bin: {rel}: {e}"));
+                            "bin_failed"
+                        })
+                    })
+            };
+            match removed {
                 Ok(()) => {
                     self.forget_removed(volume_id, rel);
                     report.removed.push(rel.clone());
                 }
-                Err(_) => report.kept.push(CleanupCheck {
+                Err(reason) => report.kept.push(CleanupCheck {
                     rel_path: rel.clone(),
                     filename: rel.clone(),
                     ok: false,
-                    reason: "remove_failed".into(),
+                    reason: reason.into(),
                 }),
             }
         }

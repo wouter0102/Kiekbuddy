@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Backend, ConnectedVolume, Drive, LibraryOverview, Settings } from '../types';
-  import { formatGB, volumeDisplayName, volumeLabel } from '../format';
+  import { formatGB, volumeDisplayName, volumeLabel, folderExample } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t } from '../i18n.svelte';
   import AppIcon from './AppIcon.svelte';
@@ -136,7 +136,7 @@
           <span class="badge offline" style="margin-left: 8px">{t('common.notConnectedLower')}</span>
         {/if}
       </p>
-      <p class="small muted" style="margin: 6px 0 0">{t('drives.destNotePrefix')} <code>Foto's\jaar\maand</code>{t('drives.destNoteSuffix')} <strong>{t('drives.settingsPath')}</strong>.</p>
+      <p class="small muted" style="margin: 6px 0 0">{t('drives.destNotePrefix')} <code>{folderExample(settings)}</code>{t('drives.destNoteSuffix')} <strong>{t('drives.settingsPath')}</strong>.</p>
     {:else}
       <p class="small muted" style="margin: 0">{t('drives.destWarnNone')}</p>
     {/if}

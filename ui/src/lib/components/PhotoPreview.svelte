@@ -4,6 +4,7 @@
   import type { Backend, CleanupPhoto } from '../types';
   import { t } from '../i18n.svelte';
   import { errorMessage } from '../state/toasts.svelte';
+  import { formatDate } from '../format';
 
   let {
     backend,
@@ -62,7 +63,7 @@
     {:else if src}<img {src} alt={photo.filename} />
     {:else}<div class="center" style="padding: 60px"><span class="spinner"></span></div>{/if}
     <div class="row wrap" style="margin-top: 12px">
-      <span class="small muted">{photo.taken_local?.slice(0, 10) ?? t('common.unknownDate')} · {Math.round(photo.size_bytes / 1024 / 10) / 100} MB</span>
+      <span class="small muted">{photo.taken_local ? formatDate(photo.taken_local.slice(0, 10)) : t('common.unknownDate')} · {Math.round(photo.size_bytes / 1024 / 10) / 100} MB</span>
       <span class="grow"></span>
       <button type="button" class="btn {chosen ? 'btn-danger' : 'btn-primary'}" onclick={onToggle}>{chosen ? unchooseLabel : chooseLabel}</button>
     </div>

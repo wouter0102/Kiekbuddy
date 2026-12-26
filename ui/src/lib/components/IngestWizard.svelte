@@ -3,7 +3,7 @@
   import type { Backend, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
   import CardThumb from './CardThumb.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
-  import { photoCount, formatBytes, formatDate, formatGB, volumeDisplayName } from '../format';
+  import { photoCount, formatBytes, formatDate, formatGB, volumeDisplayName, folderExample } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { enterDialog, trapTabKey } from '../a11y';
@@ -238,7 +238,7 @@
     selected = new Set();
     try {
       scan = await backend.card_scan(id);
-      selected = new Set(scan.photos.map((p) => p.rel_path));
+      viaAll = false;
       step = 'card';
     } catch (e) {
       scanError = errorMessage(e);
@@ -263,6 +263,23 @@
     step = 'choose';
     pickScrollTop = 0;
     queueMicrotask(() => pickScrollEl?.scrollTo({ top: 0 }));
+  }
+
+  let saveBlocked = $derived(
+    planLoading || !scan || scan.photos.length === 0 || !destinationId || (destMode === 'folder' && !destFolder.trim()),
+  );
+  // Neither is chosen beforehand: the user says "all of them" or picks.
+  let viaAll = $state(false);
+  function copyAll() {
+    if (!scan) return;
+    viaAll = true;
+    selectAll();
+    void goConfirm();
+  }
+  function chooseSome() {
+    if (viaAll) selectNone();
+    viaAll = false;
+    goChoose();
   }
 
   async function goConfirm() {
@@ -300,6 +317,13 @@
     if (conflictIdx >= plan.conflicts.length) {
       void startCopy();
     }
+  }
+
+  /** Skip every remaining photo that is already saved. */
+  function skipAll() {
+    if (!plan) return;
+    conflictIdx = plan.conflicts.length;
+    void startCopy();
   }
 
   async function startCopy() {
@@ -504,7 +528,7 @@
             {#if destinationChoices.length === 0}
               <span class="small" style="color: var(--danger)">{t('wizard.destinationNone')}</span>
             {:else}
-              <span class="small muted">{t('wizard.destinationChoiceNote')}</span>
+              <span class="small muted">{t('wizard.destinationChoiceNote', { folders: folderExample(settings) })}</span>
             {/if}
           </label>
           <div class="field" style="margin-top: 12px">
@@ -536,7 +560,8 @@
               <button class="btn btn-secondary btn-sm" onclick={backToSource}>{t('wizard.otherDrive')}</button>
             {/if}
             <span class="push"></span>
-            <button class="btn btn-primary btn-lg" disabled={scan.photos.length === 0 || !destinationId || (destMode === 'folder' && !destFolder.trim())} onclick={goChoose}>{t('common.next')}</button>
+            <button class="btn btn-secondary btn-lg" disabled={saveBlocked} onclick={chooseSome}>{t('wizard.choosePhotos')}</button>
+            <button class="btn btn-secondary btn-lg" disabled={saveBlocked} onclick={copyAll}>{t('wizard.copyAll', { n: scan.photos.length })}</button>
           </div>
         {/if}
       {:else if step === 'choose' && scan}
@@ -583,7 +608,7 @@
         {#if planError}
           <div class="callout err">{planError}</div>
           <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={() => (step = 'choose')}>{t('common.back')}</button>
+            <button class="btn btn-secondary" onclick={() => (step = viaAll ? 'card' : 'choose')}>{t('common.back')}</button>
           </div>
         {:else if plan}
           <div class="summary-box">
@@ -605,7 +630,7 @@
             </div>
           {/if}
           <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={() => (step = 'choose')}>{t('common.back')}</button>
+            <button class="btn btn-secondary" onclick={() => (step = viaAll ? 'card' : 'choose')}>{t('common.back')}</button>
             <span class="push"></span>
             {#if plan.can_start}
               <button class="btn btn-primary btn-lg" onclick={onConfirmClick}>{t('wizard.yesPut')}</button>
@@ -642,6 +667,11 @@
           <button class="btn btn-secondary btn-lg" onclick={() => decideConflict(true)}>
             {t('wizard.keep')} <span class="sub">{t('wizard.keepSub')}</span>
           </button>
+          {#if (plan?.conflicts.length ?? 0) - conflictIdx > 1}
+            <button class="btn btn-secondary btn-lg" onclick={skipAll}>
+              {t('wizard.skipAll', { n: (plan?.conflicts.length ?? 0) - conflictIdx })}
+            </button>
+          {/if}
         </div>
       {:else if step === 'copying'}
         <div class="center" style="padding: 22px 0 10px">

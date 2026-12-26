@@ -434,6 +434,11 @@ async fn cleanup_remove(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn has_bin(state: State<'_, Shared>, volume_id: String) -> Result<bool, WireError> {
+    run_blocking(&state, move |s| s.has_bin(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn delete_overview(
     state: State<'_, Shared>,
     volume_id: String,
@@ -491,9 +496,10 @@ async fn duplicates_remove(
     volume_id: String,
     keep_rel: String,
     remove_rels: Vec<String>,
+    permanent: bool,
 ) -> Result<CleanupReport, WireError> {
     run_on_worker(&state, move |s| {
-        s.duplicates_remove(&volume_id, &keep_rel, &remove_rels)
+        s.duplicates_remove(&volume_id, &keep_rel, &remove_rels, permanent)
     })
     .await
 }
@@ -1215,6 +1221,7 @@ fn main() {
             run_job,
             unfinished_job,
             abandon_job,
+            has_bin,
             delete_overview,
             delete_files,
             restore_deleted,

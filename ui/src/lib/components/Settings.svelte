@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { Backend, ConnectedVolume, LibraryOverview, Question, Settings, UpdateInfo } from '../types';
-  import { formatGB, photoCount, volumeDisplayName, volumeLabel } from '../format';
+  import { formatGB, photoCount, volumeDisplayName, volumeLabel, folderExample } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localeTag, setLocale, getLocale } from '../i18n.svelte';
   import FolderTree from './FolderTree.svelte';
@@ -19,7 +19,7 @@
     settings: Settings | null;
     overview: LibraryOverview | null;
     onChanged: () => Promise<void> | void;
-    initialTab?: 'general' | 'locations';
+    initialTab?: 'general' | 'locations' | 'updates';
   } = $props();
 
   function cloneRoots(r: Record<string, string[]> | undefined): Record<string, string[]> {
@@ -390,6 +390,9 @@
     }
   }
 
+  // Came here from the "new version" notice: look for it right away.
+  if (untrack(() => initialTab) === 'updates') onMount(() => void checkForUpdate());
+
   async function installUpdate() {
     if (updateInstalling) return;
     updateInstalling = true;
@@ -615,7 +618,7 @@
               <option value={cv.volume.id}>{volName(cv)}{#if cv.volume.last_letter} ({cv.volume.last_letter}:){/if}{cv.online ? ` · ${t('settings.locFree', { size: formatGB(cv.volume.free_bytes) })}` : ` · ${t('common.notConnectedLower')}`}</option>
             {/each}
           </select>
-          <span class="small muted">{t('settings.locDestNotePrefix')} <code>Foto's\jaar\maand</code> {t('settings.locDestNoteSuffix')}</span>
+          <span class="small muted">{t('settings.locDestNotePrefix')} <code>{folderExample(form)}</code> {t('settings.locDestNoteSuffix')}</span>
         </label>
         <label class="field">
           <span>{t('settings.locStep3')}</span>

@@ -44,7 +44,9 @@
     try {
       for (let i = 0; i < rels.length && !stopping; i += BATCH) {
         const batch = rels.slice(i, i + BATCH);
-        const report = await backend.delete_files(request.volumeId, batch, !request.hasBin);
+        const report = request.remove
+          ? await request.remove(batch)
+          : await backend.delete_files(request.volumeId, batch, !request.hasBin);
         removed = [...removed, ...report.removed];
         keptCount += report.kept.length;
         done += batch.length;
@@ -128,10 +130,12 @@
           {#if request.onReview}<button type="button" class="back-link" onclick={() => { request.onReview?.(); onClose(); }}>{t('delete.lookAll')}</button>{/if}
         </p>
       {/if}
-      {#if only > 0}
+      {#if request.keptNote}
+        <p class="small">{request.keptNote}</p>
+      {:else if only > 0}
         <p class="callout warn"><strong>{total === 1 ? t('delete.onlyOne') : t('delete.onlyMany', { n: only, total })}</strong></p>
       {/if}
-      {#if total - only > 0}
+      {#if !request.keptNote && total - only > 0}
         <p class="small">{total === 1 ? t('delete.copyStaysOne') : t('delete.copiesStay', { n: total - only })}</p>
       {/if}
       <div class="row wrap" style="margin-top: 20px">

@@ -205,10 +205,8 @@
 </script>
 
 <section class="stack" aria-label={t('library.foldersTitle')}>
-  <div class="row between wrap" style="align-items: center">
-    <h1 style="margin: 0">{t('library.foldersTitle')}</h1>
-    <button class="btn btn-secondary" onclick={onBack}>← {t('library.backToDates')}</button>
-  </div>
+  <div><button type="button" class="back-link" onclick={onBack}>← {t('library.backToDates')}</button></div>
+  <h1 style="margin: 0">{t('library.foldersTitle')}</h1>
   <p class="muted" style="margin: 0">{t('library.foldersIntro')}</p>
 
   {#if loadingDrives}

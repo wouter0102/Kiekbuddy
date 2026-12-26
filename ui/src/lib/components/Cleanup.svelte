@@ -1,10 +1,10 @@
 <script lang="ts">
   import Unwanted from './Unwanted.svelte';
   import PhotoPreview from './PhotoPreview.svelte';
-  import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DeleteRequest, DuplicateGroup, PhotoFilter } from '../types';
+  import type { Backend, CleanupCheck, CleanupPhoto, ConnectedVolume, DeleteRequest, DuplicateGroup } from '../types';
   import CardThumb from './CardThumb.svelte';
-  import PhotoThumb from './PhotoThumb.svelte';
   import AppIcon from './AppIcon.svelte';
+  import { formatDate, photoCount } from '../format';
   import { t, localizeError } from '../i18n.svelte';
   import { errorMessage } from '../state/toasts.svelte';
 
@@ -35,15 +35,17 @@
   const openedOnPhotos = initialAction === 'unwanted' && initialVolumeId != null;
   let unwantedVolume = $state<string | null>(initialAction === 'unwanted' ? initialVolumeId : null);
   let photos = $state<CleanupPhoto[]>([]);
+  let total = $state(0);
+  /** Rises when files changed, so the picker reads the drive again. */
+  let revision = $state(0);
+  let removeVolume = $state<string | null>(null);
+  let hasBin = $state(false);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let selected = $state<Set<string>>(new Set());
   let checks = $state<CleanupCheck[]>([]);
   let verifyBusy = $state(false);
   let verifyDone = $state(false);
-  let search = $state('');
-  let filterDate = $state('');
-  let showOnly = $state<'all' | 'selected' | 'unselected'>('all');
   let report = $state<{ removed: string[]; kept: CleanupCheck[] } | null>(null);
   let dupGroups = $state<DuplicateGroup[]>([]);
   let dupKeep = $state<Record<string, string>>({});
@@ -53,7 +55,6 @@
   let dupInfo = $state<string | null>(null);
   let previewPhoto = $state<CleanupPhoto | null>(null);
   let workLabel = $state('');
-  let loadedVolumeId = $state<string | null>(null);
   let loadedDupVolumeId = $state<string | null>(null);
 
   const online = $derived(volumes.filter((v) => v.online));
@@ -62,66 +63,18 @@
   const isCard = $derived(!!volume && volume.looks_like_card);
   const isDrive = $derived(!!volume && !isCard);
 
-  function takenDate(p: CleanupPhoto): string {
-    return (p.taken_local ?? '').slice(0, 10);
-  }
-  const dates = $derived([...new Set(photos.map(takenDate).filter(Boolean))].sort().reverse());
-  const visible = $derived.by(() => {
-    let list = photos;
-    const q = search.trim().toLowerCase();
-    if (q) list = list.filter((p) => p.filename.toLowerCase().includes(q) || (p.taken_local ?? '').toLowerCase().includes(q));
-    if (filterDate) list = list.filter((p) => takenDate(p) === filterDate);
-    if (showOnly === 'selected') list = list.filter((p) => selected.has(p.rel_path));
-    if (showOnly === 'unselected') list = list.filter((p) => !selected.has(p.rel_path));
-    return list;
-  });
   const selectedCount = $derived(selected.size);
-  const stayCount = $derived(photos.length - selected.size);
+  const stayCount = $derived(total - selected.size);
   const eligibleCount = $derived(checks.filter((c) => c.ok).length);
+  const dayOf = (taken: string | null | undefined) => (taken ? formatDate(taken.slice(0, 10)) : t('common.unknownDate'));
 
-  async function loadPhotos() {
-    if (!volumeId) return;
-    if (loadedVolumeId === volumeId && photos.length > 0) return;
-    loading = true;
-    error = null;
-    const id = volumeId;
-    photos = [];
-    try {
-      const found = await backend.cleanup_scan(id);
-      if (id !== volumeId) return;
-      photos = found;
-      loadedVolumeId = id;
-    } catch (e) {
-      if (id === volumeId) error = errorMessage(e);
-    } finally {
-      if (id === volumeId) loading = false;
-    }
-  }
-  async function startSelect(id: string, action: 'remove' | 'duplicates' = 'remove') {
-    const sameRemoval = action === 'remove' && loadedVolumeId === id && volumeId === id && photos.length > 0;
-    const sameDuplicates = action === 'duplicates' && loadedDupVolumeId === id && volumeId === id && dupGroups.length > 0;
-    volumeId = id;
-    driveAction = action;
-    step = action === 'duplicates' ? 'duplicates' : 'select';
-    if (action === 'duplicates') {
-      if (!sameDuplicates) {
-        dupInfo = null;
-        loadedDupVolumeId = null;
-        await loadDuplicates();
-      } else {
-        // Returning to the same drive keeps the earlier choices.
-      }
-    } else {
-      if (!sameRemoval) {
-        selected = new Set();
-        checks = [];
-        report = null;
-        dupInfo = null;
-        loadedVolumeId = null;
-        await loadPhotos();
-      } else {
-        // Returning to the same drive keeps the photos and ticked selection.
-      }
+  async function startDuplicates(id: string) {
+    const same = loadedDupVolumeId === id && dupGroups.length > 0;
+    step = 'duplicates';
+    if (!same) {
+      dupInfo = null;
+      loadedDupVolumeId = null;
+      await loadDuplicates();
     }
   }
   async function loadDuplicates() {
@@ -131,6 +84,7 @@
     const id = volumeId;
     dupGroups = [];
     try {
+      hasBin = await backend.has_bin(id);
       const found = await backend.duplicates_scan(id);
       if (id !== volumeId) return;
       dupGroups = found;
@@ -155,11 +109,14 @@
     if (driveAction === 'unwanted') {
       unwantedVolume = volumeId;
       step = 'unwanted';
-    } else await startSelect(volumeId, driveAction);
+    } else if (driveAction === 'remove') {
+      removeVolume = volumeId;
+      step = 'select';
+    } else await startDuplicates(volumeId);
   }
   /** Files changed: the other lists must look again. */
   function forgetLists() {
-    loadedVolumeId = null;
+    revision++;
     loadedDupVolumeId = null;
   }
   function toggle(rel: string) {
@@ -167,16 +124,11 @@
     if (next.has(rel)) next.delete(rel); else next.add(rel);
     selected = next;
   }
-  function toggleAllVisible() {
-    const next = new Set(selected);
-    const allSelected = visible.length > 0 && visible.every((p) => next.has(p.rel_path));
-    for (const p of visible) {
-      if (allSelected) next.delete(p.rel_path); else next.add(p.rel_path);
-    }
-    selected = next;
-  }
-  async function openReview() {
-    if (!volumeId || selected.size === 0) return;
+  async function openReview(chosen: CleanupPhoto[], count: number) {
+    if (!volumeId || chosen.length === 0) return;
+    photos = chosen;
+    total = count;
+    selected = new Set(chosen.map((p) => p.rel_path));
     step = 'review';
     verifyBusy = true;
     verifyDone = false;
@@ -194,34 +146,72 @@
   async function confirmRemove() {
     if (!volumeId) return;
     step = 'working';
-    workLabel = driveAction === 'duplicates' ? t('cleanup.workingDup') : t('cleanup.workingRemove');
+    workLabel = t('cleanup.workingRemove');
     error = null;
     try {
-      if (driveAction === 'duplicates') {
-        let removed: string[] = [];
-        let kept: CleanupCheck[] = [];
-        for (const g of dupGroups) {
-          if (!dupIncluded.has(g.hash)) continue;
-          const keepRel = dupKeep[g.hash];
-          const removeRels = g.copies.map((c) => c.rel_path).filter((r) => r !== keepRel);
-          if (!keepRel || removeRels.length === 0) continue;
-          const r = await backend.duplicates_remove(volumeId, keepRel, removeRels);
-          removed.push(...r.removed);
-          kept.push(...r.kept);
-        }
-        report = { removed, kept };
-      } else {
-        report = await backend.cleanup_remove(volumeId, [...selected]);
-      }
+      report = await backend.cleanup_remove(volumeId, [...selected]);
     } catch (e) {
       error = errorMessage(e);
       step = 'review';
       return;
     } finally {
       forgetLists();
+      removeVolume = null;
       unwantedVolume = null;
     }
     step = 'done';
+  }
+
+  /** Extra copies: the same question, progress and Undo as deleting photos. */
+  function askRemoveCopies() {
+    const id = volumeId;
+    if (!id) return;
+    const keepOf = new Map<string, string>();
+    const items: CleanupPhoto[] = [];
+    for (const g of dupGroups) {
+      const keepRel = dupKeep[g.hash];
+      if (!dupIncluded.has(g.hash) || !keepRel) continue;
+      for (const c of g.copies) {
+        if (c.rel_path === keepRel) continue;
+        keepOf.set(c.rel_path, keepRel);
+        const ext = c.filename.split('.').pop() ?? '';
+        items.push({ photo_id: null, rel_path: c.rel_path, filename: c.filename, taken_local: c.taken_local, size_bytes: c.size_bytes, ext });
+      }
+    }
+    if (items.length === 0) return;
+    const permanent = !hasBin;
+    onDelete({
+      volumeId: id,
+      items,
+      hasBin,
+      saved: new Set(keepOf.keys()),
+      keptNote: t('cleanup.doneDupLead'),
+      async remove(batch) {
+        const byKeep = new Map<string, string[]>();
+        for (const rel of batch) {
+          const keep = keepOf.get(rel)!;
+          byKeep.set(keep, [...(byKeep.get(keep) ?? []), rel]);
+        }
+        const out = { removed: [] as string[], kept: [] as CleanupCheck[] };
+        for (const [keep, rels] of byKeep) {
+          const r = await backend.duplicates_remove(id, keep, rels, permanent);
+          out.removed.push(...r.removed);
+          out.kept.push(...r.kept);
+        }
+        return out;
+      },
+      onRemoved(rels) {
+        const gone = new Set(rels);
+        dupGroups = dupGroups
+          .map((g) => ({ ...g, copies: g.copies.filter((c) => !gone.has(c.rel_path)) }))
+          .filter((g) => g.copies.length > 1);
+        revision++;
+      },
+      onRestored(rels) {
+        revision++;
+        if (rels.length > 0 && volumeId === id) void loadDuplicates();
+      },
+    });
   }
   async function renameExtra(g: DuplicateGroup) {
     if (!volumeId) return;
@@ -235,7 +225,7 @@
       dupInfo = t('cleanup.dupRenamed', { name: newRel.split('/').pop() ?? newRel });
       // Drop only this group, so the other choices stay as they are.
       dupGroups = dupGroups.filter((x) => x.hash !== g.hash);
-      loadedVolumeId = null;
+      revision++;
     } catch (e) {
       error = errorMessage(e);
     }
@@ -248,16 +238,14 @@
     folderCopy = rel;
     step = 'folder';
   }
+  const extraCount = $derived(
+    dupGroups.reduce((sum, g) => sum + (dupIncluded.has(g.hash) ? g.copies.length - 1 : 0), 0),
+  );
   const folderGroupObj = $derived(dupGroups.find((g) => g.hash === folderGroup) ?? null);
   const folderDir = $derived(folderGroupObj && folderCopy ? folderCopy.split('/').slice(0, -1).join('/') : '');
 </script>
 
 <div class="screen cleanup-screen">
-  <header class="topbar">
-    <button type="button" class="brand" onclick={onHome} aria-label="Kiekbuddy"><span class="brand-mark" aria-hidden="true">▣</span><span>Kiekbuddy</span></button>
-    <div class="topbar-right"></div>
-  </header>
-
   <main class="main" style="max-width: 1140px">
     {#if error}<div class="callout err" role="alert" style="margin-bottom: 16px">{error}</div>{/if}
 
@@ -301,73 +289,24 @@
         <button type="button" class="btn btn-primary btn-lg" disabled={!volumeId} onclick={onHubContinue}>{t('common.next')}</button>
       </div>
 
-    {:else if step === 'select'}
-      <button type="button" class="back-link" onclick={() => (step = 'hub')}>← {t('cleanup.back')}</button>
-      <h1>{t('cleanup.selectTitle')}</h1>
-      <p class="muted">{isCard ? t('cleanup.selectSubCard') : t('cleanup.selectSubDrive')}</p>
-      {#if loading}<div class="empty"><span class="spinner"></span></div>
-      {:else}
-        <div class="cleanup-filters card card-flat">
-          <label class="field"><span class="small muted">{t('cleanup.searchLabel')}</span>
-            <input class="input" type="search" placeholder={t('cleanup.searchPlaceholder')} bind:value={search} />
-          </label>
-          <label class="field"><span class="small muted">{t('cleanup.dateLabel')}</span>
-            <select class="select" bind:value={filterDate}>
-              <option value="">{t('cleanup.allDates')}</option>
-              {#each dates as d (d)}<option value={d}>{d}</option>{/each}
-            </select>
-          </label>
-          <label class="field"><span class="small muted">{t('cleanup.showLabel')}</span>
-            <select class="select" bind:value={showOnly}>
-              <option value="all">{t('cleanup.showAll')}</option>
-              <option value="selected">{t('cleanup.showSelected')}</option>
-              <option value="unselected">{t('cleanup.showUnselected')}</option>
-            </select>
-          </label>
-          <span class="small muted" style="padding-bottom: 12px">{t('cleanup.showing', { n: visible.length, total: photos.length })}</span>
-        </div>
-        <div class="row between wrap" style="margin: 16px 0 10px">
-          <span class="small muted">✓ = {t('cleanup.legendSelected')}</span>
-          <button type="button" class="btn btn-secondary btn-sm" disabled={visible.length === 0} onclick={toggleAllVisible}>
-            {visible.length > 0 && visible.every((p) => selected.has(p.rel_path)) ? t('cleanup.unselectShown') : t('cleanup.selectShown')}
-          </button>
-        </div>
-        {#if photos.length === 0 && error}
-          <div class="empty"><button type="button" class="btn btn-primary" onclick={loadPhotos}>{t('common.retry')}</button></div>
-        {:else if photos.length === 0}
-          <div class="empty"><h3>{t('cleanup.empty')}</h3></div>
-        {:else if visible.length === 0}
-          <div class="empty"><h3>{t('cleanup.emptyFilter')}</h3><button type="button" class="btn btn-secondary" onclick={() => { search = ''; filterDate = ''; showOnly = 'all'; }}>{t('cleanup.clearFilters')}</button></div>
-        {:else}
-          <div class="cleanup-photo-grid">
-            {#each visible as p (p.rel_path)}
-              {@const on = selected.has(p.rel_path)}
-              <div class="cleanup-tile" class:selected={on}>
-                <button type="button" class="cleanup-tile-select" aria-pressed={on} aria-label="{p.filename} — {on ? t('cleanup.tileRemove') : t('cleanup.tileStay')}" onclick={() => toggle(p.rel_path)}>
-                  <span class="cleanup-tile-img">{#if p.photo_id != null}<PhotoThumb backend={backend} photoId={p.photo_id} tier="thumb" alt={p.filename} ext={p.ext} />{:else}<CardThumb backend={backend} volumeId={volumeId ?? ''} relPath={p.rel_path} alt="" video={['mp4','mov','m4v','webm','avi','mkv'].includes(p.ext.toLowerCase())} />{/if}</span>
-                  <span class="cleanup-tile-check" aria-hidden="true">✓</span>
-                  {#if on}<span class="cleanup-tile-tag">{t('cleanup.tileRemoveTag')}</span>{/if}
-                  <span class="cleanup-tile-name">{p.filename}</span>
-                </button>
-                <button type="button" class="cleanup-tile-zoom" onclick={() => openPreview(p)} aria-label="{t('cleanup.previewAria')} {p.filename}" title="{t('cleanup.previewAria')}">🔍</button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-        <div class="cleanup-footer">
-          <span class="grow"><strong>{t('cleanup.selectedCount', { n: selectedCount })}</strong> · {t('cleanup.stayCount', { n: stayCount })}</span>
-          <span class="grow"></span>
-          <button type="button" class="btn btn-primary" disabled={selectedCount === 0} onclick={openReview}>{t('cleanup.reviewBtn', { n: selectedCount })}</button>
-        </div>
-      {/if}
-
     {:else if step === 'review'}
       <button type="button" class="back-link" onclick={() => (step = 'select')}>← {t('cleanup.back')}</button>
       <h1>{t('cleanup.reviewTitle')}</h1>
-      <p class="muted"><strong>{isDrive ? t('cleanup.reviewLineDrive', { n: selectedCount }) : t('cleanup.reviewLine', { n: selectedCount })}</strong> {isDrive ? t('cleanup.reviewStayDrive', { n: stayCount }) : t('cleanup.reviewStay', { n: stayCount })}</p>
+      <p class="muted"><strong>{isDrive ? t('cleanup.reviewLineDrive', { count: photoCount(selectedCount) }) : t('cleanup.reviewLine', { count: photoCount(selectedCount) })}</strong> {isDrive ? t('cleanup.reviewStayDrive', { n: stayCount }) : t('cleanup.reviewStay', { n: stayCount })}</p>
       {#if verifyBusy}
         <div class="card card-flat cleanup-verify"><span class="spinner"></span> <span>{t('cleanup.checking')}</span></div>
       {:else if verifyDone}
+        <div class="summary-box" style="display:flex;gap:0;background:var(--surface-2);border:1px solid var(--border);border-radius:16px;padding:16px 0;margin:18px 0">
+          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--danger)">{eligibleCount}</div><div class="small muted">{isDrive ? t('cleanup.removeTheseDrive') : t('cleanup.removeThese')}</div></div>
+          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--primary)">{stayCount}</div><div class="small muted">{isDrive ? t('cleanup.stayTheseDrive') : t('cleanup.stayThese')}</div></div>
+          <div style="flex:1;padding:4px 20px"><div style="font-size:30px;font-weight:800;color:var(--success)">{eligibleCount}</div><div class="small muted">{t('cleanup.savedCopies')}</div></div>
+        </div>
+        <div class="callout warn"><strong>{t('cleanup.forGood')}</strong> {t('cleanup.forGoodNote')}</div>
+        <div class="row wrap" style="margin-top: 20px">
+          <button type="button" class="btn btn-primary btn-lg" onclick={() => { selected = new Set(); step = 'hub'; }}>{isDrive ? t('cleanup.keepSafeDrive') : t('cleanup.keepSafe')}</button>
+          <span class="grow"></span>
+          <button type="button" class="btn btn-danger" disabled={eligibleCount === 0} onclick={confirmRemove}>{isDrive ? t('cleanup.removeBtnDrive', { count: photoCount(eligibleCount) }) : t('cleanup.removeBtn', { count: photoCount(eligibleCount) })}</button>
+        </div>
         <div class="cleanup-checks card card-flat">
           {#each checks as c (c.rel_path)}
             {@const photo = photos.find((p) => p.rel_path === c.rel_path)}
@@ -379,17 +318,6 @@
             </div>
           {/each}
           <p class="small muted" style="margin: 10px 0 0">{t('cleanup.verifyNote')}</p>
-        </div>
-        <div class="summary-box" style="display:flex;gap:0;background:var(--surface-2);border:1px solid var(--border);border-radius:16px;padding:16px 0;margin:18px 0">
-          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--danger)">{eligibleCount}</div><div class="small muted">{isDrive ? t('cleanup.removeTheseDrive') : t('cleanup.removeThese')}</div></div>
-          <div style="flex:1;padding:4px 20px;border-right:1px solid var(--border)"><div style="font-size:30px;font-weight:800;color:var(--primary)">{stayCount}</div><div class="small muted">{isDrive ? t('cleanup.stayTheseDrive') : t('cleanup.stayThese')}</div></div>
-          <div style="flex:1;padding:4px 20px"><div style="font-size:30px;font-weight:800;color:var(--success)">{eligibleCount}</div><div class="small muted">{t('cleanup.savedCopies')}</div></div>
-        </div>
-        <div class="callout info">{t('cleanup.confirmNote')}</div>
-        <div class="row wrap" style="margin-top: 20px">
-          <button type="button" class="btn btn-primary btn-lg" onclick={() => { selected = new Set(); step = 'hub'; }}>{isDrive ? t('cleanup.keepSafeDrive') : t('cleanup.keepSafe')}</button>
-          <span class="grow"></span>
-          <button type="button" class="btn btn-danger" disabled={eligibleCount === 0} onclick={confirmRemove}>{isDrive ? t('cleanup.removeBtnDrive', { n: eligibleCount }) : t('cleanup.removeBtn', { n: eligibleCount })}</button>
         </div>
       {/if}
 
@@ -404,8 +332,8 @@
       {@const removed = report?.removed.length ?? 0}
       {@const kept = report?.kept.length ?? 0}
       <div class="cleanup-done-mark" aria-hidden="true">✓</div>
-      <h1>{driveAction === 'duplicates' ? t('cleanup.doneDupTitle', { n: removed }) : isDrive ? t('cleanup.doneTitleDrive', { n: removed }) : t('cleanup.doneTitle', { n: removed })}</h1>
-      <p class="lead" style="font-size: 20px;font-weight: 700">{driveAction === 'duplicates' ? t('cleanup.doneDupLead') : isDrive ? t('cleanup.doneLeadDrive', { n: photos.length - removed }) : t('cleanup.doneLead', { n: photos.length - removed })}</p>
+      <h1>{isDrive ? t('cleanup.doneTitleDrive', { count: photoCount(removed) }) : t('cleanup.doneTitle', { count: photoCount(removed) })}</h1>
+      <p class="lead" style="font-size: 20px;font-weight: 700">{isDrive ? t('cleanup.doneLeadDrive', { count: photoCount(total - removed) }) : t('cleanup.doneLead', { count: photoCount(total - removed) })}</p>
       <div class="callout ok" style="margin: 18px 0">{t('cleanup.doneCheck', { removed, kept })}</div>
       {#if isCard}<div class="callout info"><strong>{t('cleanup.cameraSafeTitle')}</strong><br><span class="small">{t('cleanup.cameraSafeBody')}</span></div>{/if}
       <div class="row wrap" style="margin-top: 20px">
@@ -422,13 +350,14 @@
         <div class="empty"><button type="button" class="btn btn-primary" onclick={loadDuplicates}>{t('common.retry')}</button></div>
       {:else if dupGroups.length > 0}
         <p class="muted">{t('cleanup.dupIntro')}</p>
+        <div class="callout {hasBin ? 'info' : 'warn'}">{#if hasBin}{t('unwanted.binNote')}{:else}<strong>{t('delete.noBin')}</strong> {t('unwanted.noBinNote')}{/if}</div>
         <div class="stack" style="margin-top: 18px">
           {#each dupGroups as g (g.hash)}
             {@const keepRel = dupKeep[g.hash] ?? ''}
             {@const inc = dupIncluded.has(g.hash)}
             <div class="card" style="padding: 18px">
               <div class="row between wrap">
-                <strong>{t('cleanup.dupSamePhoto')} · {g.copies[0]?.taken_local?.slice(0, 10) ?? t('common.unknownDate')}</strong>
+                <strong>{t('cleanup.dupSamePhoto')} · {dayOf(g.copies[0]?.taken_local)}</strong>
                 <div class="row wrap">
                   <label class="row small"><input type="checkbox" checked={inc} onchange={(e) => { const next = new Set(dupIncluded); if (e.currentTarget.checked) next.add(g.hash); else next.delete(g.hash); dupIncluded = next; }} /> {t('cleanup.dupRemoveExtra')}</label>
                   <button type="button" class="btn btn-secondary btn-sm" onclick={() => renameExtra(g)}>{t('cleanup.dupKeepBoth')}</button>
@@ -442,7 +371,7 @@
                     <div class="cleanup-dup-thumb"><CardThumb backend={backend} volumeId={volumeId ?? ''} relPath={c.rel_path} alt="" /></div>
                     <div class="grow">
                       <strong>{c.filename}</strong>
-                      <div class="small muted">{Math.round(c.size_bytes / 1024 / 10) / 100} MB · {c.taken_local?.slice(0, 10) ?? t('common.unknownDate')}</div>
+                      <div class="small muted">{Math.round(c.size_bytes / 1024 / 10) / 100} MB · {dayOf(c.taken_local)}</div>
                       <div class="small muted">{c.rel_path.split('/').slice(0, -1).join('/')}</div>
                       <div class="row wrap" style="margin-top: 8px">
                         <span class="badge {kept ? 'success' : willRemove ? 'warn' : 'neutral'}">{kept ? t('cleanup.dupStays') : willRemove ? t('cleanup.dupWillRemove') : t('cleanup.dupBothStay')}</span>
@@ -458,7 +387,7 @@
         </div>
         <div class="row wrap" style="margin-top: 20px">
           <span class="grow"></span>
-          <button type="button" class="btn btn-danger" disabled={dupIncluded.size === 0} onclick={confirmRemove}>{t('cleanup.dupRemoveBtn', { n: [...dupIncluded].reduce((s, h) => s + Math.max(0, (dupGroups.find((g) => g.hash === h)?.copies.length ?? 1) - 1), 0) })}</button>
+          <button type="button" class="btn btn-danger" disabled={extraCount === 0} onclick={askRemoveCopies}>{hasBin ? t('cleanup.dupRemoveBtn', { n: extraCount }) : t('cleanup.dupDeleteBtn', { n: extraCount })}</button>
         </div>
       {/if}
 
@@ -473,12 +402,19 @@
           {@const kept = c.rel_path === (dupKeep[folderGroupObj.hash] ?? '')}
           <div class="row wrap" style="padding: 10px 0;border-bottom: 1px dashed var(--border);align-items:center">
             <div class="cleanup-folder-thumb"><CardThumb backend={backend} volumeId={volumeId ?? ''} relPath={c.rel_path} alt="" /></div>
-            <div class="grow"><strong>{c.filename}</strong><div class="small muted">{Math.round(c.size_bytes / 1024 / 10) / 100} MB · {c.taken_local?.slice(0, 10) ?? t('common.unknownDate')}</div></div>
+            <div class="grow"><strong>{c.filename}</strong><div class="small muted">{Math.round(c.size_bytes / 1024 / 10) / 100} MB · {dayOf(c.taken_local)}</div></div>
             <span class="badge {kept ? 'success' : 'warn'}">{kept ? t('cleanup.dupStays') : t('cleanup.dupWillRemove')}</span>
           </div>
         {/each}
         <p class="small muted" style="margin: 12px 0 0">{t('cleanup.folderOtherFiles')}</p>
       </div>
+    {/if}
+    {#if removeVolume}
+      {#key `${removeVolume}:${revision}`}
+        <div hidden={step !== 'select'}>
+          <Unwanted {backend} volumeId={removeVolume} mode="saved" onReview={openReview} {onDelete} onChanged={forgetLists} onBack={() => (step = 'hub')} />
+        </div>
+      {/key}
     {/if}
     {#if unwantedVolume}
       {#key unwantedVolume}
@@ -495,7 +431,6 @@
 </div>
 
 <style>
-  .cleanup-screen .topbar { position: static; }
   .cleanup-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .cleanup-card { position: relative; display: flex; gap: 14px; align-items: flex-start; text-align: left; background: var(--surface); border: 1.5px solid var(--border); border-radius: 18px; padding: 16px; min-height: 112px; cursor: pointer; box-shadow: var(--shadow-soft); }
   .cleanup-card:hover { border-color: var(--primary); }
@@ -506,21 +441,6 @@
   .cleanup-icon { width: 58px; height: 58px; border-radius: 15px; background: var(--surface-2); display: grid; place-items: center; font-size: 26px; flex: 0 0 auto; }
   .cleanup-card.selected .cleanup-icon { background: var(--primary-soft); }
   .cleanup-check { position: absolute; top: 14px; right: 14px; width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 800; }
-  .cleanup-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; padding: 14px 16px; margin: 14px 0; }
-  .cleanup-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
-  .cleanup-tile { position: relative; border: 2px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); text-align: left; display: flex; flex-direction: column; }
-  .cleanup-tile:hover { border-color: var(--primary); }
-  .cleanup-tile.selected { border: 3px solid var(--danger); }
-  .cleanup-tile-select { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; display: flex; flex-direction: column; width: 100%; }
-  .cleanup-tile-zoom { position: absolute; right: 8px; bottom: 34px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: rgba(255,255,255,.94); cursor: pointer; display: grid; place-items: center; font-size: 16px; }
-  .cleanup-tile-zoom:hover { border-color: var(--primary); background: var(--primary-soft); }
-  .cleanup-tile-img { display: block; aspect-ratio: 1; overflow: hidden; background: #e9e5db; }
-  .cleanup-tile-img :global(.thumb) { width: 100%; height: 100%; }
-  .cleanup-tile-check { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border-radius: 8px; border: 2px solid #fff; background: rgba(255,255,255,.9); color: transparent; display: grid; place-items: center; font-weight: 800; }
-  .cleanup-tile.selected .cleanup-tile-check { background: var(--danger); border-color: var(--danger); color: #fff; }
-  .cleanup-tile-tag { position: absolute; top: 8px; right: 8px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 12px; font-weight: 700; padding: 2px 8px; }
-  .cleanup-tile-name { padding: 6px 8px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cleanup-footer { position: sticky; bottom: 14px; margin-top: 22px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 12px 16px; box-shadow: var(--shadow); z-index: 5; }
   .cleanup-verify { display: flex; gap: 10px; align-items: center; padding: 16px; }
   .cleanup-checks { padding: 16px; margin-top: 14px; }
   .cleanup-checks > .row + .row { margin-top: 8px; }

@@ -112,6 +112,19 @@ export function photoCount(n: number): string {
   return n === 1 ? '1 foto' : `${n} foto's`;
 }
 
+/** Where new photos end up on a drive, with an example date. */
+export function folderExample(settings: { folder_structure?: string; folder_template?: string } | null): string {
+  const month = getLocale() === 'en' ? 'December' : 'december';
+  switch (settings?.folder_structure ?? 'year-monthname-day') {
+    case 'custom':
+      return settings?.folder_template ?? '';
+    case 'year-monthname':
+      return `Foto's / 2026 / ${month}`;
+    default:
+      return `Foto's / 2026 / ${month} / 24 ${month} 2026`;
+  }
+}
+
 /** Escape HTML for tiny inline SVG placeholders. */
 export function escapeXml(s: string): string {
   return s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c] as string));

@@ -48,7 +48,7 @@ export async function getBackend(): Promise<Backend> {
       cleanup_verify: (volume_id: string, rel_paths: string[]) => call('cleanup_verify', { volume_id, rel_paths }),
       cleanup_remove: (volume_id: string, rel_paths: string[]) => call('cleanup_remove', { volume_id, rel_paths }),
       duplicates_scan: (volume_id: string) => call('duplicates_scan', { volume_id }),
-      duplicates_remove: (volume_id: string, keep_rel: string, remove_rels: string[]) => call('duplicates_remove', { volume_id, keep_rel, remove_rels }),
+      duplicates_remove: (volume_id: string, keep_rel: string, remove_rels: string[], permanent: boolean) => call('duplicates_remove', { volume_id, keep_rel, remove_rels, permanent }),
       duplicates_rename: (volume_id: string, rel_path: string, new_name: string, group: string[]) => call('duplicates_rename', { volume_id, rel_path, new_name, group }),
       plan_ingest: (volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id: string | null = null, destination_folder: string | null = null) =>
         call('plan_ingest', { volume_id, selected, album_id, destination_volume_id, destination_folder }),
@@ -58,6 +58,7 @@ export async function getBackend(): Promise<Backend> {
       unfinished_job: () => call('unfinished_job'),
       show_in_folder: (photo_id: number) => call('show_in_folder', { photo_id }),
       pictures_folder: () => call('pictures_folder'),
+      has_bin: (volume_id: string) => call('has_bin', { volume_id }),
       delete_overview: (volume_id: string) => call('delete_overview', { volume_id }),
       delete_files: (volume_id: string, rel_paths: string[], permanent: boolean) => call('delete_files', { volume_id, rel_paths, permanent }),
       restore_deleted: (volume_id: string, rel_paths: string[]) => call('restore_deleted', { volume_id, rel_paths }),

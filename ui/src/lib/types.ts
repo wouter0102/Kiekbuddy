@@ -425,7 +425,7 @@ export interface Backend {
   cleanup_verify(volume_id: string, rel_paths: string[]): Promise<CleanupCheck[]>;
   cleanup_remove(volume_id: string, rel_paths: string[]): Promise<CleanupReport>;
   duplicates_scan(volume_id: string): Promise<DuplicateGroup[]>;
-  duplicates_remove(volume_id: string, keep_rel: string, remove_rels: string[]): Promise<CleanupReport>;
+  duplicates_remove(volume_id: string, keep_rel: string, remove_rels: string[], permanent: boolean): Promise<CleanupReport>;
   duplicates_rename(volume_id: string, rel_path: string, new_name: string, group: string[]): Promise<string>;
   plan_ingest(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id?: string | null, destination_folder?: string | null): Promise<IngestPlan>;
   start_ingest(volume_id: string, selected: string[] | null, album_id: number | null, keep_duplicates: string[], destination_volume_id?: string | null, destination_folder?: string | null): Promise<Job>;
@@ -433,6 +433,7 @@ export interface Backend {
   unfinished_job(): Promise<UnfinishedJob | null>;
   show_in_folder(photo_id: number): Promise<void>;
   pictures_folder(): Promise<[string, string] | null>;
+  has_bin(volume_id: string): Promise<boolean>;
   delete_overview(volume_id: string): Promise<DeleteOverview>;
   delete_files(volume_id: string, rel_paths: string[], permanent: boolean): Promise<DeleteReport>;
   restore_deleted(volume_id: string, rel_paths: string[]): Promise<string[]>;
@@ -486,6 +487,10 @@ export interface DeleteRequest {
   hasBin: boolean;
   saved: Set<string>;
   onReview?: () => void;
+  /** Removes a batch in another way than plain deleting (extra copies). */
+  remove?: (relPaths: string[]) => Promise<DeleteReport>;
+  /** Says what stays, instead of the text about copies on other drives. */
+  keptNote?: string;
   onRemoved: (relPaths: string[]) => void;
   onRestored: (relPaths: string[]) => void;
 }

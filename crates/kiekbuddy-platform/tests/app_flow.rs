@@ -1251,7 +1251,7 @@ fn cleanup_and_duplicates_see_through_links() {
     std::os::unix::fs::symlink(env.card_dir.join(DUP), env.card_dir.join("link.JPG")).unwrap();
     let report = env
         .svc
-        .duplicates_remove("fake:card", "link.JPG", &[DUP.into()])
+        .duplicates_remove("fake:card", "link.JPG", &[DUP.into()], false)
         .unwrap();
     assert!(report.removed.is_empty());
     assert!(env.card_dir.join(DUP).is_file());
@@ -1685,4 +1685,27 @@ fn undated_photos_are_listed_folder_by_folder() {
         .filter(|dir| dir.starts_with("u/"))
         .collect();
     assert_eq!(folders, ["u/a", "u/a", "u/a/sub"]);
+}
+
+#[test]
+fn extra_copies_go_to_the_bin_and_can_be_put_back() {
+    let mut env = build_env();
+    fs::copy(env.card_dir.join(DUP), env.card_dir.join("DCIM/copy.JPG")).unwrap();
+    // There is a bin, so "for good" is refused.
+    assert!(env
+        .svc
+        .duplicates_remove("fake:card", DUP, &["DCIM/copy.JPG".into()], true)
+        .is_err());
+    let report = env
+        .svc
+        .duplicates_remove("fake:card", DUP, &["DCIM/copy.JPG".into()], false)
+        .unwrap();
+    assert_eq!(report.removed.len(), 1);
+    assert!(!env.card_dir.join("DCIM/copy.JPG").exists());
+    let back = env
+        .svc
+        .restore_deleted("fake:card", &["DCIM/copy.JPG".into()])
+        .unwrap();
+    assert_eq!(back.len(), 1);
+    assert!(env.card_dir.join(DUP).is_file());
 }

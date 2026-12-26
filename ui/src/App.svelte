@@ -50,7 +50,6 @@
   // install; nothing downloads or restarts until the user asks for it.
   let pendingUpdate = $state<UpdateInfo | null>(null);
   let updateBannerDismissed = $state(false);
-  let updateInstalling = $state(false);
   let updateKickoff: ReturnType<typeof setTimeout> | null = null;
   let updateTimer: ReturnType<typeof setInterval> | null = null;
   let unlistenScan: (() => void) | null = null;
@@ -87,7 +86,7 @@
   });
 
   async function checkUpdateAuto() {
-    if (!backend || updateInstalling) return;
+    if (!backend) return;
     try {
       const info = await backend.check_update();
       if (info && info.installable) pendingUpdate = info;
@@ -96,17 +95,10 @@
     }
   }
 
-  async function installPendingUpdate() {
-    if (!backend || updateInstalling) return;
-    updateInstalling = true;
-    try {
-      await backend.install_update();
-      toast(t('settings.updateRestarting'), 'info', 8000);
-    } catch (e) {
-      toast(t('settings.updateError', { error: errorMessage(e) }), 'err');
-    } finally {
-      updateInstalling = false;
-    }
+  /** Installing happens in Settings only, behind the PIN when there is one. */
+  function openUpdates() {
+    settingsStart = 'updates';
+    go('settings');
   }
 
   // Follow the saved language setting (default English). Only react when the
@@ -201,7 +193,7 @@
     }
   }
 
-  let settingsStart = $state<'general' | 'locations'>('general');
+  let settingsStart = $state<'general' | 'locations' | 'updates'>('general');
 
   /** Look for changes made outside Kiekbuddy: at start and when a drive appears. */
   const checked = new Set<string>();
@@ -402,9 +394,7 @@
       <div class="update-strip" role="status">
         <span aria-hidden="true">⬆</span>
         <span class="grow">{t('settings.updateAvailable', { version: pendingUpdate.version })}</span>
-        <button class="btn btn-primary btn-sm" disabled={updateInstalling} onclick={installPendingUpdate}>
-          {updateInstalling ? t('settings.updateInstalling') : t('settings.updateInstall')}
-        </button>
+        <button class="btn btn-primary btn-sm" onclick={openUpdates}>{t('app.countingOpen')}</button>
         <button class="btn btn-ghost btn-sm" onclick={() => (updateBannerDismissed = true)}>{t('app.updateLater')}</button>
       </div>
     {/if}
@@ -453,7 +443,7 @@
       {/if}
     </main>
 
-    {#if route !== 'cleanup'}
+    {#if route !== 'help'}
       <div class="help-bar">
         <button class="help-chip" onclick={() => go('help')}>{t('app.dontKnow')}</button>
       </div>
