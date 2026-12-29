@@ -257,16 +257,19 @@
     return out;
   });
 
+  const STEPS = ['wizard.stepFrom', 'wizard.stepTo', 'wizard.stepPhotos', 'wizard.stepCheck'] as const;
   let stepIndex = $derived.by(() => {
     switch (step) {
       case 'insert':
       case 'source':
       case 'scanning':
-      case 'where':
         return 0;
+      case 'where':
+        // Nothing to save from here: that is still about the first step.
+        return scanError || count?.photos === 0 ? 0 : 1;
       case 'which':
       case 'choose':
-        return 1;
+        return 2;
       case 'checking':
       case 'confirm':
       case 'folder':
@@ -274,15 +277,11 @@
       case 'folderNew':
       case 'conflicts':
       case 'conflict':
-        return 2;
-      case 'copying':
-      case 'paused':
         return 3;
       default:
-        return 4;
+        return STEPS.length;
     }
   });
-  const DOT_COUNT = 5;
 
   let chosenCount = $derived(selected.size);
   let currentConflict = $derived<ConflictItem | null>(plan && plan.conflicts.length ? plan.conflicts[conflictIdx] ?? null : null);
@@ -609,10 +608,18 @@
 <div class="overlay">
   <div class="wizard" bind:this={dialogEl} tabindex="-1" role="dialog" aria-modal="true" aria-label={t('wizard.aria')}>
     <div class="wizard-head">
-      <div class="wizard-steps" aria-hidden="true">
-        {#each Array(DOT_COUNT) as _, i}
-          <span class="wizard-dot" class:done={i <= stepIndex} class:now={i === stepIndex}></span>
-        {/each}
+      <div class="steps">
+        {#if stepIndex < STEPS.length}
+          <p class="step-now">{t('wizard.stepOf', { n: stepIndex + 1, total: STEPS.length })}: <strong>{t(STEPS[stepIndex])}</strong></p>
+        {/if}
+        <ol>
+          {#each STEPS as key, i (key)}
+            <li class:done={i < stepIndex} class:now={i === stepIndex} aria-current={i === stepIndex ? 'step' : undefined}>
+              <span class="step-nr">{#if i < stepIndex}<Icon name="check" size={18} />{:else}{i + 1}{/if}</span>
+              <span>{t(key)}</span>
+            </li>
+          {/each}
+        </ol>
       </div>
       {#if canLeave && step !== 'done' && step !== 'ejected'}
         <button class="btn btn-ghost btn-sm" aria-expanded={helpOpen} onclick={() => (helpOpen = !helpOpen)}>{helpOpen ? t('wizard.helpClose') : t('app.dontKnow')}</button>
@@ -681,14 +688,9 @@
             <button class="btn btn-secondary" onclick={otherSource}>{t('wizard.elsewhere')}</button>
           </div>
         {:else if count}
-          <p class="lead">{onSourceText}</p>
-          <div class="samples" aria-hidden="true">
-            {#each count.samples as rel (rel)}
-              <div class="sample"><CardThumb backend={backend} volumeId={sourceId()} relPath={rel} alt="" /></div>
-            {/each}
-          </div>
+          <h1>{t('wizard.whereTitle')}</h1>
+          <p class="meta">{onSourceText}</p>
           {@render unreadableWarning()}
-          <h1 style="margin-top: 18px">{t('wizard.whereTitle')}</h1>
           {#if destinationChoices.length === 0}
             <div class="callout warn" role="status">{t('wizard.destinationNone')}</div>
           {:else}
@@ -699,13 +701,20 @@
             </div>
           {/if}
           <div class="wizard-foot flat">
-            <button class="btn btn-ghost" onclick={finish}>{t('common.notNow')}</button>
+            <button class="btn btn-secondary" onclick={otherSource}>{t('common.back')}</button>
             <span class="push"></span>
-            <button class="btn btn-ghost" onclick={otherSource}>{t('wizard.elsewhere')}</button>
+            <button class="btn btn-ghost" onclick={finish}>{t('common.notNow')}</button>
           </div>
         {/if}
       {:else if step === 'which'}
         <h1>{t('wizard.whichTitle')}</h1>
+        {#if count}
+          <div class="samples" aria-hidden="true">
+            {#each count.samples as rel (rel)}
+              <div class="sample"><CardThumb backend={backend} volumeId={sourceId()} relPath={rel} alt="" /></div>
+            {/each}
+          </div>
+        {/if}
         <div class="source-list">
           <button class="source-row" onclick={copyAll}>
             <span class="source-icon" aria-hidden="true"><Icon name="photos" size={28} /></span>
@@ -774,38 +783,56 @@
           </div>
         {:else if plan}
           {@render unreadableWarning()}
-          <p class="lead">{t('wizard.confirmLine', { count: photoCount(plan.selected_count) })}</p>
-          <div class="from-to">
-            <div class="end"><Icon name={sourceIsCard ? 'card' : 'drive'} size={40} /><span class="small muted">{t('wizard.from')}</span><strong>{sourceName}</strong></div>
-            <span class="arrow" aria-hidden="true"><Icon name="right" size={34} /></span>
-            <div class="end"><Icon name="drive" size={40} /><span class="small muted">{t('wizard.to')}</span><strong>{destinationName}</strong></div>
-          </div>
-          <p class="meta">{t('wizard.cardKeeps')} {#if plan.conflicts.length > 0}{plan.conflicts.length === 1 ? t('wizard.conflictOne') : t('wizard.conflictMany', { n: plan.conflicts.length })}{/if}</p>
-          {#if plan.folders.length > 0}
-            <div class="folders">
-              <div class="row between wrap" style="gap: 10px">
-                <h2>{folder ? t('wizard.foldersOne') : plan.folders.length === 1 ? t('wizard.foldersOne') : t('wizard.foldersMany', { n: plan.folders.length })}</h2>
-                <button type="button" class="btn btn-secondary btn-sm" onclick={() => (step = 'folder')}><Icon name="folder" /> {t('wizard.otherFolder')}</button>
+          <ol class="check-list">
+            <li>
+              <span class="step-nr" aria-hidden="true">1</span>
+              <div class="check-main">
+                <span class="check-label">{t('wizard.stepFrom')}</span>
+                <strong>{sourceName}</strong>
+                <span class="small muted">{t('wizard.cardKeeps')}</span>
               </div>
-              {#each folderGroups as [parent, list] (parent)}
-                <div class="folder-parent">{crumbs([destinationName, parent].filter(Boolean).join('/'))}</div>
-                <ul class="list-reset">
-                  {#each list as f (f.path)}
-                    <li class="folder-row">
-                      <Icon name="folder" size={24} />
-                      <strong>{f.path.split('/').pop()}</strong>
-                      <span class="small muted">{photoCount(f.photos)}</span>
-                      <span class="push"></span>
-                      <span class="small muted">{f.exists ? t('wizard.folderExists') : t('wizard.folderMade')}</span>
-                    </li>
+            </li>
+            <li>
+              <span class="step-nr" aria-hidden="true">2</span>
+              <div class="check-main">
+                <span class="check-label">{t('wizard.stepTo')}</span>
+                <strong>{destinationName}</strong>
+                {#if plan.folders.length > 0}
+                  <span>{plan.folders.length === 1 ? t('wizard.foldersOne') : t('wizard.foldersMany', { n: plan.folders.length })}:</span>
+                  {#each folderGroups as [parent, list] (parent)}
+                    <div class="folder-parent">{crumbs([destinationName, parent].filter(Boolean).join('/'))}</div>
+                    <ul class="list-reset">
+                      {#each list as f (f.path)}
+                        <li class="folder-row">
+                          <Icon name="folder" size={24} />
+                          <strong>{f.path.split('/').pop()}</strong>
+                          <span class="small muted">{photoCount(f.photos)}</span>
+                          <span class="push"></span>
+                          <span class="small muted">{f.exists ? t('wizard.folderExists') : t('wizard.folderMade')}</span>
+                        </li>
+                      {/each}
+                    </ul>
                   {/each}
-                </ul>
-              {/each}
-              {#if plan.folders.length > FEW && !allFolders}
-                <button type="button" class="btn btn-ghost btn-sm" onclick={() => (allFolders = true)}>{t('wizard.allFolders', { n: plan.folders.length })}</button>
-              {/if}
-            </div>
-          {/if}
+                  <div class="row wrap" style="gap: 10px; margin-top: 6px">
+                    {#if plan.folders.length > FEW && !allFolders}
+                      <button type="button" class="btn btn-secondary btn-sm" onclick={() => (allFolders = true)}>{t('wizard.allFolders', { n: plan.folders.length })}</button>
+                    {/if}
+                    <button type="button" class="btn btn-secondary btn-sm" onclick={() => (step = 'folder')}><Icon name="folder" /> {t('wizard.otherFolder')}</button>
+                  </div>
+                {/if}
+              </div>
+            </li>
+            <li>
+              <span class="step-nr" aria-hidden="true">3</span>
+              <div class="check-main">
+                <span class="check-label">{t('wizard.stepPhotos')}</span>
+                <strong>{photoCount(plan.selected_count)}</strong>
+                {#if plan.conflicts.length > 0}
+                  <span class="small muted">{plan.conflicts.length === 1 ? t('wizard.conflictOne') : t('wizard.conflictMany', { n: plan.conflicts.length })}</span>
+                {/if}
+              </div>
+            </li>
+          </ol>
           {#if plan.issues.length > 0}
             <div class="callout warn" style="margin-top: 14px">
               <strong>{t('wizard.cannotYet')}</strong>
@@ -1044,14 +1071,27 @@
   /* The way on is always in view, however long the list above it. */
   .stay { position: sticky; bottom: 0; z-index: 2; background: var(--bg); border-top: 1px solid var(--border); }
   .big-icon { width: 104px; height: 104px; margin: 0 auto 16px; border-radius: 28px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; }
-  .folders { margin: 16px 0; padding: 16px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
-  .folders h2 { font-size: 19px; margin: 0; }
-  .folder-parent { margin: 14px 0 2px; color: var(--muted); font-size: 16px; }
+  .steps { flex: 1; min-width: 0; }
+  .steps ol { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; padding: 0; list-style: none; }
+  .steps li { display: flex; align-items: center; gap: 8px; font-size: 16px; color: var(--muted); }
+  .steps li.now { color: var(--ink); font-weight: 700; }
+  .step-nr { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface); font-size: 16px; font-weight: 700; }
+  .steps .now .step-nr { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .steps .done .step-nr { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+  .step-now { display: none; margin: 0; font-size: 17px; }
+  @media (max-width: 760px) {
+    .steps ol { display: none; }
+    .step-now { display: block; }
+  }
+  .check-list { list-style: none; margin: 14px 0; padding: 0 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
+  .check-list > li { display: flex; gap: 14px; padding: 14px 0; }
+  .check-list > li + li { border-top: 1px solid var(--border); }
+  .check-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .check-main > strong { font-size: 20px; }
+  .check-label { color: var(--muted); font-size: 16px; }
+  .folder-parent { margin: 6px 0 0; color: var(--muted); font-size: 16px; }
   .folder-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 7px 0 7px 14px; }
   .folder-list { max-height: 44vh; overflow-y: auto; padding: 4px; }
-  .from-to { display: flex; align-items: center; justify-content: center; gap: 24px; margin: 10px 0; padding: 12px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
-  .from-to .end { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; text-align: center; overflow-wrap: anywhere; font-size: 18px; }
-  .from-to .arrow { color: var(--primary); }
   .lead { font-size: 21px; font-weight: 600; color: var(--ink); margin: 4px 0 6px; }
   .meta { font-size: 16px; color: var(--muted); margin: 0 0 10px; }
   .samples { display: flex; gap: 10px; margin: 14px 0; flex-wrap: wrap; }
