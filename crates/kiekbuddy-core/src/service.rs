@@ -45,6 +45,21 @@ pub struct CardScan {
     pub total_bytes: u64,
 }
 
+/// What is on a card at first sight, before the dates are read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardCount {
+    pub photos: usize,
+    pub total_bytes: u64,
+    /// A few files to show as pictures.
+    pub samples: Vec<String>,
+}
+
+struct MediaFile {
+    path: PathBuf,
+    rel: String,
+    size: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanIssue {
     pub rel_path: String,
@@ -622,6 +637,7 @@ impl AppService {
         // Volumes that were connected before but are not mounted now.
         for (id, mut v) in existing {
             if !online_ids.contains(&id) && v.connected {
+                self.invalidate_card_cache();
                 v.connected = false;
                 self.store.upsert_volume(&v)?;
                 changed = true;
@@ -1453,10 +1469,81 @@ impl AppService {
     // ------------------------------------------------------------------
 
     /// Read-only scan of a card: photo files with dates, sizes and quick hashes.
-    /// The result is cached for 60 seconds per volume, so plan → confirm → start
-    /// only reads the card once.
+    /// The result is cached for 60 seconds per volume.
     pub fn scan_card(&self, volume_id: &str) -> CoreResult<CardScan> {
-        if let Some(scan) = self.cached_card_scan(volume_id) {
+        self.scan_card_within(volume_id, 60)
+    }
+
+    /// How long the list the user is choosing from stays valid. A removed card
+    /// or a finished copy clears it earlier.
+    const CHOOSING_SECS: u64 = 60 * 60;
+
+    /// How many photos there are, without opening any of them: quick enough to
+    /// show at once while [`scan_card`] reads the dates.
+    pub fn count_card(&self, volume_id: &str) -> CoreResult<CardCount> {
+        let ticket = self.task.start();
+        let root = self.cleanup_root(volume_id)?;
+        let mut unreadable = Vec::new();
+        let files = self.list_media(&root, ticket, &mut unreadable)?;
+        Ok(CardCount {
+            photos: files.len(),
+            total_bytes: files.iter().map(|f| f.size).sum(),
+            samples: files.iter().take(6).map(|f| f.rel.clone()).collect(),
+        })
+    }
+
+    /// The media files on a card or drive, sorted. Bins and system folders are
+    /// left out; what cannot be read is reported, never silently skipped.
+    fn list_media(
+        &self,
+        root: &Path,
+        ticket: u64,
+        unreadable: &mut Vec<String>,
+    ) -> CoreResult<Vec<MediaFile>> {
+        let mut files = Vec::new();
+        for entry in WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 || !e.file_type().is_dir() {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                name != "system volume information" && !pathing::is_bin_dir(&name)
+            })
+        {
+            if self.task.stopped(ticket) {
+                return Err(stopped());
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    unreadable.push(unreadable_name(root, e.path()));
+                    continue;
+                }
+            };
+            if !entry.file_type().is_file() || !exif::is_media_path(entry.path()) {
+                continue;
+            }
+            let Ok(rel) = entry.path().strip_prefix(root) else {
+                continue;
+            };
+            let rel = pathing::normalize_rel(&rel.to_string_lossy());
+            match entry.metadata() {
+                Ok(meta) => files.push(MediaFile {
+                    path: entry.path().to_path_buf(),
+                    rel,
+                    size: meta.len(),
+                }),
+                Err(_) => unreadable.push(rel),
+            }
+        }
+        files.sort_by(|a, b| a.rel.cmp(&b.rel));
+        Ok(files)
+    }
+
+    fn scan_card_within(&self, volume_id: &str, max_age_secs: u64) -> CoreResult<CardScan> {
+        if let Some(scan) = self.cached_card_scan(volume_id, max_age_secs) {
             return Ok(scan);
         }
         let root = self.cleanup_root(volume_id)?;
@@ -1464,7 +1551,7 @@ impl AppService {
             .card_scan_cache
             .lock()
             .map_or(0, |slot| slot.generation);
-        let scan = Self::read_card(&root, volume_id, self.volume_name(volume_id)?)?;
+        let scan = self.read_card(&root, volume_id, self.volume_name(volume_id)?)?;
         if let Ok(mut slot) = self.card_scan_cache.lock() {
             // Files may have changed while the card was being read.
             if slot.generation == generation {
@@ -1478,10 +1565,10 @@ impl AppService {
         Ok(scan)
     }
 
-    fn cached_card_scan(&self, volume_id: &str) -> Option<CardScan> {
+    fn cached_card_scan(&self, volume_id: &str, max_age_secs: u64) -> Option<CardScan> {
         let slot = self.card_scan_cache.lock().ok()?;
         let (cached, at, scan) = slot.last.as_ref()?;
-        (cached == volume_id && at.elapsed().as_secs() < 60).then(|| scan.clone())
+        (cached == volume_id && at.elapsed().as_secs() < max_age_secs).then(|| scan.clone())
     }
 
     fn volume_name(&self, volume_id: &str) -> CoreResult<String> {
@@ -1492,60 +1579,30 @@ impl AppService {
             .unwrap_or_else(|| volume_id.to_string()))
     }
 
-    fn read_card(root: &Path, volume_id: &str, volume_name: String) -> CoreResult<CardScan> {
-        let mut photos: Vec<CardPhoto> = Vec::new();
-        let mut videos_skipped = 0usize;
+    fn read_card(&self, root: &Path, volume_id: &str, volume_name: String) -> CoreResult<CardScan> {
+        let ticket = self.task.start();
+        let videos_skipped = 0usize;
         let mut unreadable: Vec<String> = Vec::new();
-        let mut total_bytes = 0u64;
-
-        for entry in WalkDir::new(root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| {
-                if e.depth() == 0 || !e.file_type().is_dir() {
-                    return true;
-                }
-                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-                name != "system volume information" && !pathing::is_bin_dir(&name)
-            })
-        {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => {
-                    unreadable.push(unreadable_name(root, e.path()));
-                    continue;
-                }
-            };
-            if !entry.file_type().is_file() {
-                continue;
+        let files = self.list_media(root, ticket, &mut unreadable)?;
+        self.task.expect(files.len());
+        let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+        let mut photos: Vec<CardPhoto> = Vec::with_capacity(files.len());
+        for file in files {
+            if self.task.stopped(ticket) {
+                return Err(stopped());
             }
-            let path = entry.path();
-            let ext = exif::ext_lower(path);
-            if !exif::is_media_path(path) {
-                continue;
-            }
-            let is_video = exif::is_video_path(path);
-            let _ = &mut videos_skipped;
-            let rel = match path.strip_prefix(root) {
-                Ok(r) => pathing::normalize_rel(&r.to_string_lossy()),
-                Err(_) => continue,
-            };
-            let Ok(meta) = entry.metadata() else {
-                unreadable.push(rel);
-                continue;
-            };
-            let size = meta.len();
+            self.task.step();
+            let path = file.path.as_path();
             let md = exif::read_media_metadata(path);
-            let partial = hashing::partial_hash_file(path).ok();
             let (y, m) = year_month_parts(md.taken_local.as_deref());
             photos.push(CardPhoto {
                 filename: path
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default(),
-                rel_path: rel,
-                ext,
-                size_bytes: size,
+                rel_path: file.rel,
+                ext: exif::ext_lower(path),
+                size_bytes: file.size,
                 date_source: if md.taken_local.is_some() {
                     "exif".to_string()
                 } else {
@@ -1554,14 +1611,13 @@ impl AppService {
                 taken_local: md.taken_local,
                 taken_year: y,
                 taken_month: m,
-                partial_hash: partial,
+                // Only needed for files that may be a copy; see `quick_hash`.
+                partial_hash: None,
                 gps_lat: md.gps.map(|g| g.lat),
                 gps_lon: md.gps.map(|g| g.lon),
-                is_video,
+                is_video: exif::is_video_path(path),
             });
-            total_bytes += size;
         }
-        photos.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         let years: Vec<i32> = photos.iter().filter_map(|p| p.taken_year).collect();
         crate::logging::info(format!(
             "card scanned: {volume_id} ({volume_name}): {} photos, {} videos skipped, {} bytes",
@@ -1679,8 +1735,21 @@ impl AppService {
             .get(volume_id)
             .cloned()
             .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
-        let scan = self.scan_card(volume_id)?;
+        let scan = self.scan_card_within(volume_id, Self::CHOOSING_SECS)?;
         let chosen = Self::select_card_photos(&scan, selected);
+        let ticket = self.task.start();
+        self.task.expect(chosen.len());
+        // Only a file with the size of another one can be the same photo.
+        let mut sizes: HashMap<u64, usize> = HashMap::new();
+        for p in &chosen {
+            *sizes.entry(p.size_bytes).or_insert(0) += 1;
+        }
+        let known_sizes = self.store.photo_sizes()?;
+        let quick_hash = |p: &CardPhoto| {
+            (sizes[&p.size_bytes] > 1 || known_sizes.contains(&p.size_bytes))
+                .then(|| hashing::partial_hash_file(pathing::join_rel(&root, &p.rel_path)).ok())
+                .flatten()
+        };
         let album = match album_id {
             Some(id) => self.store.get_album(id)?,
             None => None,
@@ -1693,7 +1762,7 @@ impl AppService {
                 rel_path: p.rel_path.clone(),
                 full_path: pathing::join_rel(&root, &p.rel_path),
                 size_bytes: p.size_bytes,
-                partial_hash: p.partial_hash.clone().unwrap_or_default(),
+                partial_hash: quick_hash(p).unwrap_or_default(),
                 full_hash: None,
             })
             .collect();
@@ -1723,12 +1792,17 @@ impl AppService {
         let mut bytes_needed: HashMap<String, u64> = HashMap::new();
 
         for (i, p) in chosen.iter().enumerate() {
+            if self.task.stopped(ticket) {
+                return Err(stopped());
+            }
+            self.task.step();
             if batch_dups[i].is_some() {
                 continue; // same content earlier in this batch → skipped automatically
             }
             // Duplicate against the library.
             let src_abs = pathing::join_rel(&root, &p.rel_path);
-            if let Some(partial) = p.partial_hash.as_deref() {
+            let partial = batch[i].partial_hash.as_str();
+            if !partial.is_empty() {
                 let full_hash = batch[i].full_hash.as_deref();
                 if let Ok(Some(m)) = duplicates::find_existing_duplicate(
                     &self.store,
@@ -1976,14 +2050,17 @@ impl AppService {
             .iter()
             .map(|r| pathing::rel_path_key(r))
             .collect();
-        let scan = self.scan_card(volume_id)?;
+        let scan = self.scan_card_within(volume_id, Self::CHOOSING_SECS)?;
         let chosen = Self::select_card_photos(&scan, selected);
         let planned_by_key: HashMap<String, &PlannedItem> = planned
             .iter()
             .map(|p| (pathing::rel_path_key(&p.rel_path), p))
             .collect();
 
-        let tx = self.store.conn.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.store.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let job = self.store.create_job("ingest", Some(volume_id), album_id)?;
         let mut seq = 0i64;
         for p in chosen {
@@ -2436,11 +2513,21 @@ impl AppService {
                 .map(|p| (p.rel_path, p.size_bytes, p.partial_hash))
                 .collect()
         };
+        let sizes_elsewhere: HashSet<u64> = elsewhere.keys().map(|(size, _)| *size).collect();
         let saved = here
             .into_iter()
             .filter(|(rel, size, partial)| {
-                let Some(partial) = partial else { return false };
                 let mine = pathing::join_rel(&root, rel);
+                let partial = match partial {
+                    Some(known) => known.clone(),
+                    None if sizes_elsewhere.contains(size) => {
+                        match hashing::partial_hash_file(&mine) {
+                            Ok(hash) => hash,
+                            Err(_) => return false,
+                        }
+                    }
+                    None => return false,
+                };
                 elsewhere
                     .get(&(*size, partial.clone()))
                     .is_some_and(|copies| {
@@ -2572,7 +2659,6 @@ impl AppService {
 
     /// Find files on a card/drive that are byte-identical to each other.
     pub fn duplicates_scan(&self, volume_id: &str) -> CoreResult<Vec<DuplicateGroup>> {
-        let ticket = self.task.start();
         let root = self.cleanup_root(volume_id)?;
         let indexed = self.store.list_photos(&PhotoFilter {
             volume_id: Some(volume_id.to_string()),
@@ -2613,12 +2699,23 @@ impl AppService {
         // confirm candidates with a full content hash.
         let mut by_key: HashMap<(u64, Option<String>), Vec<(String, String, Option<String>, u64)>> =
             HashMap::new();
+        let mut same_size: HashMap<u64, usize> = HashMap::new();
+        for c in &candidates {
+            *same_size.entry(c.3).or_insert(0) += 1;
+        }
         for (rel, name, taken, size, partial) in candidates {
+            if same_size[&size] < 2 {
+                continue;
+            }
+            let partial =
+                partial.or_else(|| hashing::partial_hash_file(pathing::join_rel(&root, &rel)).ok());
             by_key
                 .entry((size, partial))
                 .or_default()
                 .push((rel, name, taken, size));
         }
+        // Reading the card counted its own files.
+        let ticket = self.task.start();
         self.task
             .expect(by_key.values().map(Vec::len).filter(|n| *n > 1).sum());
         let mut groups: Vec<DuplicateGroup> = Vec::new();

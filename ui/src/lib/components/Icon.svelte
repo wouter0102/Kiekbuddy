@@ -1,10 +1,11 @@
 <script lang="ts" module>
   // Tabler Icons (MIT, see THIRD_PARTY_NOTICES.md), bundled so nothing is fetched.
+  // Tabler has no hard drive; those two are drawn here in the same style.
   // Every icon in the app comes from here; add new ones to this list.
   import i_photos from '@tabler/icons/outline/photo.svg?raw';
   import i_card from '@tabler/icons/outline/device-sd-card.svg?raw';
-  import i_drive from '@tabler/icons/outline/database.svg?raw';
-  import i_free from '@tabler/icons/outline/database-minus.svg?raw';
+  import i_drive from '../icons/hard-drive.svg?raw';
+  import i_free from '../icons/hard-drive-minus.svg?raw';
   import i_help from '@tabler/icons/outline/help-circle.svg?raw';
   import i_settings from '@tabler/icons/outline/settings.svg?raw';
   import i_trash from '@tabler/icons/outline/trash.svg?raw';

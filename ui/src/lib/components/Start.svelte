@@ -30,12 +30,12 @@
     <div class="start-kicker">{t('start.kicker')}</div>
     <h1>{t('start.title')}</h1>
     <p class="start-sub">{t('start.sub')}</p>
-    <button type="button" class="start-option primary" onclick={onLook}>
+    <button type="button" class="start-option" class:primary={!cardConnected} onclick={onLook}>
       <span class="start-option-icon" aria-hidden="true"><Icon name="photos" size={30} /></span>
       <span class="grow"><strong>{t('start.lookTitle')}</strong><span>{t('start.lookSub')}</span></span>
       <span class="start-arrow" aria-hidden="true"><Icon name="right" size={28} /></span>
     </button>
-    <button type="button" class="start-option" onclick={onSave} disabled={!hasVolumes && false}>
+    <button type="button" class="start-option" class:primary={cardConnected} onclick={onSave}>
       <span class="start-option-icon" aria-hidden="true"><Icon name="card" size={30} /></span>
       <span class="grow"><strong>{t('start.saveTitle')}</strong><span>{t('start.saveSub')}</span></span>
       {#if cardConnected}<span class="badge warn">{t('start.cardConnected')}</span>{/if}

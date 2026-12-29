@@ -13,7 +13,7 @@ use kiekbuddy_core::indexer::ScanStats;
 use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
 use kiekbuddy_core::service::{
-    CardScan, CleanupCheck, CleanupPhoto, CleanupReport, DeleteOverview, DeleteReport,
+    CardCount, CardScan, CleanupCheck, CleanupPhoto, CleanupReport, DeleteOverview, DeleteReport,
     DuplicateGroup, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobProgress, JobView,
     LibraryOverview, UnfinishedJob, THUMB_SIZE,
 };
@@ -25,6 +25,9 @@ struct ServiceState {
     svc: AppService,
     db_path: std::path::PathBuf,
 }
+
+/// Background counting pauses while this is set (the save window is open).
+static HOLD_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Simple bounded-concurrency gate for image decoding. A fast scroll can make
 /// the webview ask for dozens of thumbnails at once; without a cap they spawn
@@ -249,6 +252,10 @@ async fn scan_volume(
             &root,
             &roots,
             &mut |seen, _path| {
+                // Saving photos comes first: both use the same drive.
+                while HOLD_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
                 // At most ~4 UI updates per second; the count is still logged
                 // and the final result is returned by the command.
                 if last_emit.elapsed() < std::time::Duration::from_millis(250) {
@@ -521,6 +528,16 @@ async fn duplicates_remove(
 #[tauri::command(rename_all = "snake_case")]
 async fn card_scan(state: State<'_, Shared>, volume_id: String) -> Result<CardScan, WireError> {
     run_on_worker(&state, move |s| s.scan_card(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn card_count(state: State<'_, Shared>, volume_id: String) -> Result<CardCount, WireError> {
+    run_on_worker(&state, move |s| s.count_card(&volume_id)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn hold_scan(on: bool) {
+    HOLD_SCAN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1224,6 +1241,8 @@ fn main() {
             card_photo,
             card_thumb,
             card_scan,
+            card_count,
+            hold_scan,
             cleanup_scan,
             cleanup_verify,
             cleanup_remove,

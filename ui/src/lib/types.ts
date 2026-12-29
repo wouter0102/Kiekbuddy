@@ -74,6 +74,12 @@ export interface CardPhoto {
   is_video: boolean;
 }
 
+export interface CardCount {
+  photos: number;
+  total_bytes: number;
+  samples: string[];
+}
+
 export interface CardScan {
   volume_id: string;
   volume_name: string;
@@ -421,6 +427,10 @@ export interface Backend {
   photo_folders(volume_id: string): Promise<FolderInfo[]>;
   browse_folders(volume_id: string, rel_path?: string | null): Promise<FolderNode[]>;
   card_scan(volume_id: string): Promise<CardScan>;
+  /** What is on it at first sight, before the dates are read. */
+  card_count(volume_id: string): Promise<CardCount>;
+  /** Pause counting drives in the background. */
+  hold_scan(on: boolean): Promise<void>;
   cleanup_scan(volume_id: string): Promise<CleanupPhoto[]>;
   cleanup_verify(volume_id: string, rel_paths: string[]): Promise<CleanupCheck[]>;
   cleanup_remove(volume_id: string, rel_paths: string[]): Promise<CleanupReport>;

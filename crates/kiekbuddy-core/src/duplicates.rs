@@ -43,14 +43,30 @@ pub fn find_existing_duplicate(
     if candidates.is_empty() {
         return Ok(None);
     }
-    let full = match source_full_hash {
-        Some(h) => h.to_string(),
-        None => hashing::full_hash_file(incoming_full_path)?,
-    };
+    let mut full = source_full_hash.map(str::to_string);
     for cand in candidates {
         if pathing::is_in_bin(&cand.rel_path) {
             continue;
         }
+        // Read completely before and untouched since: size, beginning and end
+        // are enough. (Freeing up space always compares everything.)
+        if let Some(root) = volume_roots.get(&cand.volume_id) {
+            if cand.content_hash.is_some()
+                && is_untouched(
+                    &pathing::join_rel(root, &cand.rel_path),
+                    &cand,
+                    partial_hash,
+                )
+            {
+                return Ok(Some(DuplicateMatch { photo: cand }));
+            }
+        }
+        let full = match &full {
+            Some(h) => h.clone(),
+            None => full
+                .insert(hashing::full_hash_file(incoming_full_path)?)
+                .clone(),
+        };
         let cand_hash = match volume_roots.get(&cand.volume_id) {
             // Drive connected: the file must still be there with this content,
             // otherwise skipping the incoming file would lose it.
@@ -69,6 +85,15 @@ pub fn find_existing_duplicate(
         }
     }
     Ok(None)
+}
+
+fn is_untouched(path: &Path, photo: &Photo, partial_hash: &str) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    meta.len() == photo.size_bytes
+        && crate::indexer::mtime_ns(&meta) == photo.mtime_ns
+        && hashing::partial_hash_file(path).is_ok_and(|h| h == partial_hash)
 }
 
 /// A file from one incoming batch, prepared for same-batch duplicate checks.
@@ -270,5 +295,53 @@ mod tests {
         assert_eq!(dups[0], None);
         assert_eq!(dups[1], Some(0));
         assert_eq!(dups[2], None);
+    }
+
+    #[test]
+    fn a_copy_read_before_is_not_read_completely_again_unless_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let saved = dir.path().join("lib/a.jpg");
+        let card = dir.path().join("card/a.jpg");
+        testutil::write_jpeg(&saved, [10, 20, 30]);
+        testutil::write_jpeg(&card, [10, 20, 30]);
+        let meta = std::fs::metadata(&saved).unwrap();
+        let partial = hashing::partial_hash_file(&saved).unwrap();
+        let id = store
+            .upsert_indexed_photo(
+                "lib",
+                "a.jpg",
+                "a.jpg",
+                "jpg",
+                meta.len(),
+                crate::indexer::mtime_ns(&meta),
+                None,
+                "none",
+                Some(&partial),
+                None,
+                "2026-12-21T10:00:00Z",
+            )
+            .unwrap();
+        // A value a full comparison would reject: shows that none took place.
+        store.set_photo_content_hash(id, "read before").unwrap();
+        let roots = HashMap::from([("lib".to_string(), dir.path().join("lib"))]);
+        let find = || {
+            find_existing_duplicate(
+                &store,
+                &roots,
+                "card",
+                "a.jpg",
+                &card,
+                meta.len(),
+                &partial,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(find().is_some());
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&saved, vec![0u8; meta.len() as usize]).unwrap();
+        assert!(find().is_none(), "the saved copy was damaged");
     }
 }

@@ -125,7 +125,9 @@ h1:focus, h2:focus { outline: none; }
   transition: background 120ms ease, border-color 120ms ease;
 }
 .chip:hover { border-color: var(--primary); background: var(--primary-soft); }
-.chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+/* Chosen must not look like a button to press: light, outlined, with a check. */
+.chip.active { background: var(--primary-soft); border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; color: var(--ink); }
+.chip.active::before { content: ''; width: 6px; height: 12px; margin: -4px 3px 0 2px; border: solid var(--primary); border-width: 0 3px 3px 0; transform: rotate(45deg); flex: none; }
 .chip .count { opacity: 0.75; font-weight: 500; }
 
 .badge {

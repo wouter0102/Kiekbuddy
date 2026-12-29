@@ -44,6 +44,8 @@ export async function getBackend(): Promise<Backend> {
       browse_folders: (volume_id: string, rel_path: string | null = null) =>
         call('browse_folders', { volume_id, rel_path }),
       card_scan: (volume_id: string) => call('card_scan', { volume_id }),
+      card_count: (volume_id: string) => call('card_count', { volume_id }),
+      hold_scan: (on: boolean) => call('hold_scan', { on }),
       cleanup_scan: (volume_id: string) => call('cleanup_scan', { volume_id }),
       cleanup_verify: (volume_id: string, rel_paths: string[]) => call('cleanup_verify', { volume_id, rel_paths }),
       cleanup_remove: (volume_id: string, rel_paths: string[]) => call('cleanup_remove', { volume_id, rel_paths }),

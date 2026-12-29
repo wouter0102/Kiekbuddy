@@ -3,7 +3,7 @@
   import Icon from './lib/components/Icon.svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { getBackend, isTauri } from './lib/api';
-  import type { Backend, LibraryItem, LibraryOverview, DeleteRequest, PhotoFilter, Settings, UnfinishedJob, UpdateInfo } from './lib/types';
+  import type { ConnectedVolume, Backend, LibraryItem, LibraryOverview, DeleteRequest, PhotoFilter, Settings, UnfinishedJob, UpdateInfo } from './lib/types';
   import Library from './lib/components/Library.svelte';
   import Start from './lib/components/Start.svelte';
   import Cleanup from './lib/components/Cleanup.svelte';
@@ -42,6 +42,8 @@
   let deletion = $state<{ id: number; request: DeleteRequest } | null>(null);
   let deletionCount = 0;
   let knownCards = $state<Set<string>>(new Set());
+  /** The save window is waiting for a card or drive. */
+  let wizardWatching = $state(false);
   let firstPoll = true;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let polling = false;
@@ -61,6 +63,7 @@
   onMount(async () => {
     try {
       backend = await getBackend();
+      void backend.hold_scan(false).catch(() => {});
       await refreshAll();
       await checkUnfinished();
       ready = true;
@@ -157,7 +160,7 @@
   }
 
   async function pollVolumes() {
-    if (!backend || polling || wizardOpen) return;
+    if (!backend || polling || (wizardOpen && !wizardWatching)) return;
     polling = true;
     try {
       // Re-enumerate mounted drives/cards first: in the desktop app app_overview
@@ -176,8 +179,8 @@
         ov = await backend.app_overview();
         overview = ov;
       }
-      const onlineCards = new Set(vols.filter((v) => v.looks_like_card && v.online).map((v) => v.volume.id));
-      if (!firstPoll) {
+      const onlineCards = photoSources(vols);
+      if (!firstPoll && !wizardOpen) {
         for (const id of onlineCards) {
           if (!knownCards.has(id) && !viewer) {
             // A card was just inserted: open the wizard automatically.
@@ -195,6 +198,16 @@
     } finally {
       polling = false;
     }
+  }
+
+  /** Cards, and other removable drives that are not one of the user's own. */
+  function photoSources(vols: ConnectedVolume[]): Set<string> {
+    const own = new Set([settings?.destination_volume_id, ...(settings?.index_volumes ?? [])]);
+    return new Set(
+      vols
+        .filter((v) => v.online && (v.looks_like_card || (v.volume.is_removable && !own.has(v.volume.id))))
+        .map((v) => v.volume.id),
+    );
   }
 
   let settingsStart = $state<'general' | 'locations' | 'updates'>('general');
@@ -266,8 +279,9 @@
     wizardOpen = true;
   }
 
-  async function wizardDone() {
+  async function wizardDone(viewJobId?: string) {
     wizardOpen = false;
+    wizardWatching = false;
     wizardVolumeId = null;
     resumeJob = null;
     clearImageCache();
@@ -276,13 +290,22 @@
       await refreshAll();
       await checkUnfinished();
       // Everything that was already connected is known now: don't auto-open for it.
-      knownCards = new Set(
-        (overview?.volumes ?? []).filter((v) => v.looks_like_card && v.online).map((v) => v.volume.id)
-      );
+      knownCards = photoSources(overview?.volumes ?? []);
       firstPoll = false;
+      if (viewJobId) await viewSaved(viewJobId);
     } catch (e) {
       toast(errorMessage(e), 'err');
     }
+  }
+
+  /** Show exactly the photos that were just saved. */
+  async function viewSaved(jobId: string) {
+    if (!backend) return;
+    const view = await backend.job_view(jobId);
+    const ids = view.items.map((i) => i.photo_id).filter((id): id is number => id != null);
+    const items = ids.length > 0 ? await backend.library_by_ids(ids.slice(0, 2000)) : [];
+    go('home');
+    if (items.length > 0) viewer = { items, startIndex: 0, contextLabel: t('wizard.justSaved') };
   }
 
   function askDelete(request: DeleteRequest) {
@@ -462,6 +485,7 @@
       resumeJobId={resumeJob?.job.id ?? null}
       volumes={overview?.volumes ?? []}
       {settings}
+      bind:watching={wizardWatching}
       onDone={wizardDone}
     />
   {/if}

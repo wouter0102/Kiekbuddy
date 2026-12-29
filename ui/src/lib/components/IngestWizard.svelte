@@ -1,10 +1,11 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { onDestroy, onMount } from 'svelte';
-  import type { Backend, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import type { Backend, CardCount, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
   import CardThumb from './CardThumb.svelte';
+  import CheckProgress from './CheckProgress.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
-  import { photoCount, formatBytes, formatDate, formatGB, volumeDisplayName, folderExample } from '../format';
+  import { photoCount, formatDate, formatGB, volumeDisplayName, folderExample } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { enterDialog, trapTabKey } from '../a11y';
@@ -15,6 +16,7 @@
     volumeId: initialVolumeId,
     volumes = [],
     settings = null,
+    watching = $bindable(false),
     onDone,
   }: {
     backend: Backend;
@@ -23,10 +25,13 @@
     resumeJobId?: string | null;
     volumes?: ConnectedVolume[];
     settings?: Settings | null;
-    onDone: () => Promise<void> | void;
+    /** Whether a card or drive that is plugged in now matters here. */
+    watching?: boolean;
+    /** `viewJobId`: show the photos of this save. */
+    onDone: (viewJobId?: string) => Promise<void> | void;
   } = $props();
 
-  type Step = 'source' | 'scanning' | 'card' | 'choose' | 'confirm' | 'conflict' | 'copying' | 'paused' | 'done' | 'ejected' | 'eject_failed';
+  type Step = 'insert' | 'source' | 'scanning' | 'where' | 'which' | 'choose' | 'checking' | 'confirm' | 'conflicts' | 'conflict' | 'copying' | 'paused' | 'done' | 'ejected' | 'eject_failed';
 
   let step = $state<Step>('scanning');
   let activeId = $state<string | null>(initialVolumeId);
@@ -35,10 +40,14 @@
 
   onMount(() => {
     restoreFocus = enterDialog(dialogEl);
+    // Counting a drive in the background would slow this down.
+    void backend.hold_scan(true).catch(() => {});
   });
 
   onDestroy(() => {
     restoreFocus?.();
+    stopReading();
+    void backend.hold_scan(false).catch(() => {});
   });
 
   function onDialogKey(e: KeyboardEvent) {
@@ -71,31 +80,53 @@
       (a, b) => rank(a) - rank(b) || (a.volume.last_letter ?? 'Z').localeCompare(b.volume.last_letter ?? 'Z')
     );
   });
+  const cards = $derived(volumes.filter((v) => v.online && v.looks_like_card));
+  /** The user says the photos are not on a card. */
+  let elsewhere = $state(false);
+  const shownSources = $derived(elsewhere || cards.length === 0 ? sourceCandidates : cards);
+  // Drives that were already there; anything new while waiting is the card.
+  let before = new Set<string>();
+  function askForCard() {
+    before = new Set(volumes.filter((v) => v.online).map((v) => v.volume.id));
+    step = 'insert';
+  }
+  $effect(() => {
+    if (step !== 'insert') return;
+    const own = new Set([settings?.destination_volume_id, ...(settings?.index_volumes ?? [])]);
+    const found =
+      cards[0] ??
+      volumes.find((v) => v.online && v.volume.is_removable && !before.has(v.volume.id) && !own.has(v.volume.id));
+    if (found) untrack(() => void load(found.volume.id));
+  });
+  $effect(() => {
+    watching = step === 'insert' || step === 'source' || step === 'where';
+  });
+
   let destinationId = $state<string | null>(null);
-  let destMode = $state<'drive' | 'folder'>('drive');
-  let destFolder = $state("Foto's / Vakantie 2026");
+  /** Set when the user picks a folder instead of folders by date. */
+  let ownFolder = $state(false);
+  let destFolder = $state('');
+  const folderArg = $derived(ownFolder && destFolder.trim() ? destFolder.trim() : null);
   let destinationChoices = $derived.by<ConnectedVolume[]>(() => {
     const online = volumes.filter((v) => v.online && v.volume.id !== activeId);
     const pref = settings?.destination_volume_id;
     const rank = (v: ConnectedVolume) =>
       v.volume.id === pref ? 0 : v.looks_like_card ? 2 : 1;
-    return [...online].sort((a, b) => {
-      const ra = rank(a);
-      const rb = rank(b);
-      if (ra !== rb) return ra - rb;
-      return sourceLabel(a).localeCompare(sourceLabel(b));
-    });
+    return [...online].sort((a, b) => rank(a) - rank(b) || sourceLabel(a).localeCompare(sourceLabel(b)));
   });
-  function defaultDestination(source: string): string | null {
-    const choices = volumes.filter((v) => v.online && v.volume.id !== source);
-    const pref = settings?.destination_volume_id;
-    if (pref && choices.some((v) => v.volume.id === pref)) return pref;
-    if (choices.length === 1) return choices[0].volume.id;
-    return null;
-  }
+  const destination = $derived(volumes.find((v) => v.volume.id === destinationId) ?? null);
+  const destinationName = $derived(destination ? volumeDisplayName(destination.volume, t('common.driveFallback')) : '');
+  const source = $derived(volumes.find((v) => v.volume.id === activeId) ?? null);
+  const sourceIsCard = $derived(source?.looks_like_card ?? true);
+  const sourceName = $derived(
+    sourceIsCard || !source ? t('wizard.theCard') : volumeDisplayName(source.volume, t('common.driveFallback')),
+  );
   function chooseSource(id: string) {
-    activeId = id;
     void load(id);
+  }
+  function chooseDestination(id: string) {
+    destinationId = id;
+    step = 'which';
   }
   function sourceLabel(cv: ConnectedVolume): string {
     const name = volumeDisplayName(cv.volume, t('common.driveFallback'));
@@ -121,16 +152,18 @@
         return localizeError(issue.code, issue.message);
     }
   }
-  function backToSource() {
-    step = 'source';
+  function otherSource() {
+    stopReading();
+    elsewhere = true;
     scanError = null;
+    step = 'source';
   }
+  let count = $state<CardCount | null>(null);
   let scan = $state<CardScan | null>(null);
   let scanError = $state<string | null>(null);
   let selected = $state<Set<string>>(new Set());
 
   let plan = $state<IngestPlan | null>(null);
-  let planLoading = $state(false);
   let planError = $state<string | null>(null);
 
   let conflictIdx = $state(0);
@@ -145,6 +178,11 @@
   let failureMessage = $state<string | null>(null);
 
   let helpOpen = $state(false);
+  // The explanation belongs to one question.
+  $effect(() => {
+    void step;
+    helpOpen = false;
+  });
   let undoBusy = $state(false);
   let undoReport = $state<UndoReport | null>(null);
 
@@ -172,16 +210,19 @@
     return out;
   });
 
-  // progress dots: card → choose → confirm → copying → done
   let stepIndex = $derived.by(() => {
     switch (step) {
+      case 'insert':
       case 'source':
       case 'scanning':
-      case 'card':
+      case 'where':
         return 0;
+      case 'which':
       case 'choose':
         return 1;
+      case 'checking':
       case 'confirm':
+      case 'conflicts':
       case 'conflict':
         return 2;
       case 'copying':
@@ -195,28 +236,27 @@
 
   let chosenCount = $derived(selected.size);
   let currentConflict = $derived<ConflictItem | null>(plan && plan.conflicts.length ? plan.conflicts[conflictIdx] ?? null : null);
-  let canLeave = $derived(step !== 'copying' && step !== 'scanning');
-
-  let cardTitle = $derived.by(() => {
-    const n = scan?.photos.length ?? 0;
-    return n === 1 ? t('wizard.cardTitleOne') : t('wizard.cardTitleMany', { n });
-  });
-  let cardMeta = $derived.by(() => {
-    if (!scan) return '';
-    const parts: string[] = [scan.volume_name, formatBytes(scan.total_bytes)];
-    if (scan.first_year != null && scan.last_year != null) {
-      parts.push(scan.first_year === scan.last_year ? String(scan.first_year) : `${scan.first_year}–${scan.last_year}`);
-    }
-    return parts.join(' · ');
-  });
-  let confirmSentence = $derived(
-    plan ? t('wizard.putNoMap', { count: photoCount(plan.selected_count) }) : ''
+  let canLeave = $derived(step !== 'copying');
+  /** Help that fits the question on the screen. */
+  const helpText = $derived(
+    step === 'insert' || step === 'source'
+      ? t('wizard.helpSource')
+      : step === 'where'
+        ? t('wizard.helpWhere')
+        : step === 'which'
+          ? t('wizard.helpWhich')
+          : t('wizard.helpSafe'),
   );
+
+  const onSourceText = $derived.by(() => {
+    const n = photoCount(count?.photos ?? 0);
+    return sourceIsCard ? t('wizard.onCard', { count: n }) : t('wizard.onDrive', { count: n, name: sourceName });
+  });
   let doneSentence = $derived.by(() => {
     if (!outcome) return '';
-    const one = outcome.done === 1;
-    const count = one ? 1 : outcome.done;
-    return one ? t('wizard.doneSavedNoMapOne') : t('wizard.doneSavedNoMapMany', { n: count });
+    if (outcome.done === 0 && outcome.failed === 0) return t('wizard.doneHadAll');
+    const n = photoCount(outcome.done);
+    return destinationName ? t('wizard.doneOnDrive', { count: n, name: destinationName }) : t('wizard.doneSaved', { count: n });
   });
 
   onMount(() => {
@@ -227,23 +267,62 @@
       step = 'copying';
       void runJob(resumeJobId);
     } else if (initialVolumeId) void load(initialVolumeId);
-    else step = 'source';
+    else if (cards.length === 1) void load(cards[0].volume.id);
+    else if (cards.length > 1) step = 'source';
+    else askForCard();
   });
 
+  // The dates are read while the user decides where the photos go. A newer
+  // reading makes an older one count for nothing.
+  let reading: Promise<boolean> | null = null;
+  let run = 0;
+  let busyReading = false;
+  function stopReading() {
+    run++;
+    if (busyReading) void backend.task_stop().catch(() => {});
+    busyReading = false;
+  }
+
   async function load(id: string) {
+    stopReading();
+    const mine = run;
     activeId = id;
-    destinationId = defaultDestination(id);
+    destinationId = null;
     step = 'scanning';
     scanError = null;
     scan = null;
+    count = null;
+    viaAll = false;
     selected = new Set();
+    busyReading = true;
     try {
-      scan = await backend.card_scan(id);
-      viaAll = false;
-      step = 'card';
+      const found = await backend.card_count(id);
+      if (mine !== run) return;
+      count = found;
+      step = 'where';
+      reading = readDates(id, mine);
     } catch (e) {
+      if (mine !== run) return;
+      busyReading = false;
       scanError = errorMessage(e);
-      step = 'card';
+      step = 'where';
+    }
+  }
+
+  async function readDates(id: string, mine: number): Promise<boolean> {
+    try {
+      const found = await backend.card_scan(id);
+      if (mine !== run) return false;
+      scan = found;
+      return true;
+    } catch (e) {
+      if (mine === run) {
+        scanError = errorMessage(e);
+        step = 'where';
+      }
+      return false;
+    } finally {
+      if (mine === run) busyReading = false;
     }
   }
 
@@ -266,16 +345,13 @@
     queueMicrotask(() => pickScrollEl?.scrollTo({ top: 0 }));
   }
 
-  let saveBlocked = $derived(
-    planLoading || !scan || scan.photos.length === 0 || !destinationId || (destMode === 'folder' && !destFolder.trim()),
-  );
-  // Neither is chosen beforehand: the user says "all of them" or picks.
   let viaAll = $state(false);
-  function copyAll() {
-    if (!scan) return;
+  async function copyAll() {
     viaAll = true;
+    step = 'checking';
+    if (!(await reading) || step !== 'checking') return;
     selectAll();
-    void goConfirm();
+    await goConfirm();
   }
   function chooseSome() {
     if (viaAll) selectNone();
@@ -285,26 +361,36 @@
 
   async function goConfirm() {
     if (chosenCount === 0) return;
-    planLoading = true;
+    const mine = ++run;
+    step = 'checking';
     planError = null;
+    busyReading = true;
     try {
-      plan = await backend.plan_ingest(sourceId(), [...selected], null, destinationId, destMode === 'folder' ? destFolder.trim() : null);
+      const made = await backend.plan_ingest(sourceId(), [...selected], null, destinationId, null);
+      if (mine !== run) return;
+      plan = made;
       conflictIdx = 0;
       keepDups = [];
-      step = 'confirm';
+      ownFolder = false;
     } catch (e) {
+      if (mine !== run) return;
+      plan = null;
       planError = errorMessage(e);
-      step = 'confirm';
-    } finally {
-      planLoading = false;
     }
+    busyReading = false;
+    step = 'confirm';
+  }
+  function backFromChecking() {
+    // Reading the card goes on; only comparing the photos stops.
+    if (scan) stopReading();
+    step = viaAll ? 'which' : 'choose';
   }
 
   function onConfirmClick() {
     if (!plan || !plan.can_start) return;
     if (plan.conflicts.length > 0) {
       conflictIdx = 0;
-      step = 'conflict';
+      step = plan.conflicts.length > 1 ? 'conflicts' : 'conflict';
     } else {
       void startCopy();
     }
@@ -335,7 +421,7 @@
     step = 'copying';
     jobBusy = true;
     try {
-      const job = await backend.start_ingest(sourceId(), [...selected], null, keepDups, destinationId, destMode === 'folder' ? destFolder.trim() : null);
+      const job = await backend.start_ingest(sourceId(), [...selected], null, keepDups, destinationId, folderArg);
       jobId = job.id;
       await runJob(job.id);
     } catch (e) {
@@ -423,6 +509,9 @@
   async function finish() {
     await onDone();
   }
+  async function viewSaved() {
+    await onDone(jobId ?? undefined);
+  }
 
   function pausedTitle(): string {
     if (pauseInfo?.state === 'paused_card') return t('wizard.pausedCardTitle');
@@ -449,6 +538,18 @@
   {/if}
 {/snippet}
 
+{#snippet driveRow(cv: ConnectedVolume, choose: (id: string) => void, kind: string, usual: boolean)}
+  <button class="source-row" onclick={() => choose(cv.volume.id)}>
+    <span class="source-icon" aria-hidden="true"><Icon name={cv.looks_like_card ? 'card' : 'drive'} size={28} /></span>
+    <span class="source-main">
+      <strong>{sourceLabel(cv)}</strong>
+      <span class="small muted">{[kind, cv.volume.capacity_bytes > 0 ? t('wizard.sourceFree', { size: formatGB(cv.volume.free_bytes) }) : ''].filter(Boolean).join(' · ')}</span>
+    </span>
+    {#if usual}<span class="badge neutral">{t('wizard.ingestBadge')}</span>{/if}
+    <span aria-hidden="true"><Icon name="right" size={24} /></span>
+  </button>
+{/snippet}
+
 <svelte:window onkeydown={onDialogKey} />
 
 <div class="overlay">
@@ -459,7 +560,7 @@
           <span class="wizard-dot" class:done={i <= stepIndex} class:now={i === stepIndex}></span>
         {/each}
       </div>
-      {#if canLeave}
+      {#if canLeave && step !== 'done' && step !== 'ejected'}
         <button class="btn btn-ghost btn-sm" aria-expanded={helpOpen} onclick={() => (helpOpen = !helpOpen)}>{helpOpen ? t('wizard.helpClose') : t('app.dontKnow')}</button>
       {/if}
     </div>
@@ -467,104 +568,110 @@
     <div class="wizard-body">
       {#if helpOpen && canLeave}
         <div class="callout info" role="status" style="margin-bottom: 14px">
-          <p>{t('wizard.helpSafe')}</p>
+          <p>{helpText}</p>
           <p>{settings?.worker_name ? t('wizard.helpAsk', { name: settings.worker_name }) : t('wizard.helpAskSomeone')}</p>
         </div>
       {/if}
-      {#if step === 'source'}
+      {#if step === 'insert'}
+        <div class="center" style="padding: 18px 0">
+          <div class="big-icon" aria-hidden="true"><Icon name="card" size={52} /></div>
+          <h1>{t('wizard.insertTitle')}</h1>
+          <p class="meta" role="status">{t('wizard.insertSub')}</p>
+        </div>
+        <div class="wizard-foot flat">
+          <button class="btn btn-ghost" onclick={finish}>{t('common.notNow')}</button>
+          <span class="push"></span>
+          <button class="btn btn-secondary" onclick={otherSource}>{t('wizard.elsewhere')}</button>
+        </div>
+      {:else if step === 'source'}
         <h1>{t('wizard.sourceTitle')}</h1>
         <p class="meta">{t('wizard.sourceSub')}</p>
-        {#if sourceCandidates.length === 0}
+        {#if shownSources.length === 0}
           <div class="callout warn">{t('wizard.sourceNone')}</div>
         {:else}
           <div class="source-list">
-            {#each sourceCandidates as cv (cv.volume.id)}
-              {@const isIngest = settings?.ingest_volume_id === cv.volume.id}
-              <button class="source-row" onclick={() => chooseSource(cv.volume.id)}>
-                <span class="source-icon" aria-hidden="true"><Icon name={cv.looks_like_card ? 'card' : 'drive'} size={28} /></span>
-                <span class="source-main">
-                  <strong>{sourceLabel(cv)}</strong>
-                  <span class="small muted">
-                    {sourceKind(cv)}
-                    {#if cv.volume.capacity_bytes > 0}· {t('wizard.sourceFree', { size: formatGB(cv.volume.free_bytes) })}{/if}
-                  </span>
-                </span>
-                {#if isIngest}<span class="badge neutral">{t('wizard.ingestBadge')}</span>{/if}
-              </button>
+            {#each shownSources as cv (cv.volume.id)}
+              {@render driveRow(cv, chooseSource, sourceKind(cv), settings?.ingest_volume_id === cv.volume.id)}
             {/each}
           </div>
         {/if}
-        <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
+        <div class="wizard-foot flat">
           <button class="btn btn-ghost" onclick={finish}>{t('common.notNow')}</button>
           <span class="push"></span>
+          {#if !elsewhere && cards.length > 0}
+            <button class="btn btn-secondary" onclick={otherSource}>{t('wizard.elsewhere')}</button>
+          {/if}
         </div>
       {:else if step === 'scanning'}
-        <div class="center" style="padding: 36px 0">
+        <div class="center" style="padding: 30px 0">
           <span class="spinner" style="width: 30px; height: 30px"></span>
-          <h1 style="margin-top: 14px">{t('common.loading')}</h1>
+          <h1 style="margin-top: 14px">{t('wizard.looking')}</h1>
         </div>
-      {:else if step === 'card'}
+        <div class="wizard-foot flat">
+          <button class="btn btn-secondary" onclick={finish}>{t('common.stop')}</button>
+        </div>
+      {:else if step === 'where'}
         {#if scanError}
           <h1>{t('wizard.cardReadErrorTitle')}</h1>
           <div class="callout warn">{t('wizard.cardReadErrorBody')}</div>
-          <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            {#if sourceCandidates.length > 1}
-              <button class="btn btn-secondary" onclick={backToSource}>{t('wizard.otherDrive')}</button>
-            {/if}
+          <div class="wizard-foot flat">
+            <button class="btn btn-secondary" onclick={finish}>{t('common.close')}</button>
             <span class="push"></span>
-            <button class="btn btn-primary btn-lg" onclick={finish}>{t('common.close')}</button>
+            <button class="btn btn-primary btn-lg" onclick={() => load(sourceId())}>{t('common.retry')}</button>
           </div>
-        {:else if scan}
-          <h1>{cardTitle}</h1>
-          <p class="meta">{cardMeta}</p>
+        {:else if count && count.photos === 0}
+          <h1>{sourceIsCard ? t('wizard.emptyCard') : t('wizard.emptyDrive', { name: sourceName })}</h1>
+          <div class="wizard-foot flat">
+            <button class="btn btn-secondary" onclick={finish}>{t('common.close')}</button>
+            <span class="push"></span>
+            <button class="btn btn-secondary" onclick={otherSource}>{t('wizard.elsewhere')}</button>
+          </div>
+        {:else if count}
+          <p class="lead">{onSourceText}</p>
+          <div class="samples" aria-hidden="true">
+            {#each count.samples as rel (rel)}
+              <div class="sample"><CardThumb backend={backend} volumeId={sourceId()} relPath={rel} alt="" /></div>
+            {/each}
+          </div>
           {@render unreadableWarning()}
-          <label class="field" style="margin-top: 14px">
-            <span>{t('wizard.destinationChoiceLabel')}</span>
-            <select class="select" bind:value={destinationId} aria-label={t('wizard.destinationChoiceLabel')}>
-              <option value={null}>{t('wizard.destinationChoose')}</option>
-              {#each destinationChoices as cv (cv.volume.id)}
-                <option value={cv.volume.id}>{sourceLabel(cv)} · {t('wizard.sourceFree', { size: formatGB(cv.volume.free_bytes) })}</option>
-              {/each}
-            </select>
-            {#if destinationChoices.length === 0}
-              <span class="small" style="color: var(--danger)">{t('wizard.destinationNone')}</span>
-            {:else}
-              <span class="small muted">{t('wizard.destinationChoiceNote', { folders: folderExample(settings) })}</span>
-            {/if}
-          </label>
-          <div class="field" style="margin-top: 12px">
-            <span>{t('wizard.saveWhere')}</span>
-            <div class="row wrap" role="group" aria-label={t('wizard.saveWhere')}>
-              <button type="button" class="chip" class:active={destMode === 'drive'} aria-pressed={destMode === 'drive'} onclick={() => (destMode = 'drive')}>{t('wizard.saveToDrive')}</button>
-              <button type="button" class="chip" class:active={destMode === 'folder'} aria-pressed={destMode === 'folder'} onclick={() => (destMode = 'folder')}>{t('wizard.saveToFolder')}</button>
-            </div>
-          </div>
-          {#if destMode === 'drive'}
-            <p class="small muted" style="margin-top: 8px">{t('wizard.saveToDriveNote')}</p>
+          <h1 style="margin-top: 18px">{t('wizard.whereTitle')}</h1>
+          {#if destinationChoices.length === 0}
+            <div class="callout warn" role="status">{t('wizard.destinationNone')}</div>
           {:else}
-            <label class="field" style="margin-top: 10px">
-              <span>{t('wizard.folderOnDrive')}</span>
-              <input class="input" bind:value={destFolder} placeholder="Foto's / Vakantie 2026" />
-            </label>
-            <p class="small muted" style="margin-top: 6px">{t('wizard.saveToFolderNote')}</p>
-          {/if}
-          {#if scan.photos.length > 0}
-            <div class="samples" aria-hidden="true">
-              {#each scan.photos.slice(0, 6) as p (p.rel_path)}
-                <div class="sample"><CardThumb backend={backend} volumeId={sourceId()} relPath={p.rel_path} alt={p.filename} /></div>
+            <div class="source-list">
+              {#each destinationChoices as cv (cv.volume.id)}
+                {@render driveRow(cv, chooseDestination, '', settings?.destination_volume_id === cv.volume.id)}
               {/each}
             </div>
           {/if}
-          <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
+          <div class="wizard-foot flat">
             <button class="btn btn-ghost" onclick={finish}>{t('common.notNow')}</button>
-            {#if sourceCandidates.length > 1}
-              <button class="btn btn-secondary btn-sm" onclick={backToSource}>{t('wizard.otherDrive')}</button>
-            {/if}
             <span class="push"></span>
-            <button class="btn btn-secondary btn-lg" disabled={saveBlocked} onclick={chooseSome}>{t('wizard.choosePhotos')}</button>
-            <button class="btn btn-secondary btn-lg" disabled={saveBlocked} onclick={copyAll}>{t('wizard.copyAll', { n: scan.photos.length })}</button>
+            <button class="btn btn-ghost" onclick={otherSource}>{t('wizard.elsewhere')}</button>
           </div>
         {/if}
+      {:else if step === 'which'}
+        <h1>{t('wizard.whichTitle')}</h1>
+        <div class="source-list">
+          <button class="source-row" onclick={copyAll}>
+            <span class="source-icon" aria-hidden="true"><Icon name="photos" size={28} /></span>
+            <span class="source-main"><strong>{t('wizard.whichAll', { n: count?.photos ?? 0 })}</strong><span class="small muted">{t('wizard.whichAllSub')}</span></span>
+            <span aria-hidden="true"><Icon name="right" size={24} /></span>
+          </button>
+          <button class="source-row" onclick={chooseSome}>
+            <span class="source-icon" aria-hidden="true"><Icon name="select" size={28} /></span>
+            <span class="source-main"><strong>{t('wizard.whichSome')}</strong><span class="small muted">{t('wizard.whichSomeSub')}</span></span>
+            <span aria-hidden="true"><Icon name="right" size={24} /></span>
+          </button>
+        </div>
+        <div class="wizard-foot flat">
+          <button class="btn btn-secondary" onclick={() => (step = 'where')}>{t('common.back')}</button>
+        </div>
+      {:else if step === 'checking' || (step === 'choose' && !scan)}
+        <CheckProgress {backend} label={scan ? t('wizard.checkingKnown') : t('wizard.readingPhotos')} />
+        <div class="wizard-foot flat">
+          <button class="btn btn-secondary" onclick={() => (step === 'choose' ? (step = 'which') : backFromChecking())}>{t('common.back')}</button>
+        </div>
       {:else if step === 'choose' && scan}
         <h1>{t('wizard.chooseTitle')}</h1>
         <div class="row wrap" style="margin-bottom: 10px">
@@ -599,8 +706,8 @@
             {/each}
           </div>
         </div>
-        <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-          <button class="btn btn-secondary" onclick={() => (step = 'card')}>{t('common.back')}</button>
+        <div class="wizard-foot flat">
+          <button class="btn btn-secondary" onclick={() => (step = 'which')}>{t('common.back')}</button>
           <span class="push"></span>
           <button class="btn btn-primary btn-lg" disabled={chosenCount === 0} onclick={goConfirm}>{t('common.next')}</button>
         </div>
@@ -608,18 +715,31 @@
         <h1>{t('wizard.confirmTitle')}</h1>
         {#if planError}
           <div class="callout err">{planError}</div>
-          <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={() => (step = viaAll ? 'card' : 'choose')}>{t('common.back')}</button>
+          <div class="wizard-foot flat">
+            <button class="btn btn-secondary" onclick={() => (step = viaAll ? 'which' : 'choose')}>{t('common.back')}</button>
           </div>
         {:else if plan}
-          <div class="summary-box">
-            <p class="big">{confirmSentence}</p>
-            <div class="summary-line"><span class="k">{t('wizard.to')}</span><span class="strong">{plan.target_summary}</span></div>
-            <div class="summary-line"><span class="k">{t('wizard.yourCard')}</span><span>{t('wizard.cardStays')}</span></div>
-            {#if plan.conflicts.length > 0}
-              <div class="summary-line"><span class="k">{t('wizard.note')}</span><span>{plan.conflicts.length === 1 ? t('wizard.conflictOne') : t('wizard.conflictMany', { n: plan.conflicts.length })}</span></div>
-            {/if}
+          {@render unreadableWarning()}
+          <p class="lead">{t('wizard.confirmLine', { count: photoCount(plan.selected_count) })}</p>
+          <div class="from-to">
+            <div class="end"><Icon name={sourceIsCard ? 'card' : 'drive'} size={40} /><span class="small muted">{t('wizard.from')}</span><strong>{sourceName}</strong></div>
+            <span class="arrow" aria-hidden="true"><Icon name="right" size={34} /></span>
+            <div class="end"><Icon name="drive" size={40} /><span class="small muted">{t('wizard.to')}</span><strong>{destinationName}</strong></div>
           </div>
+          <p class="meta">{t('wizard.cardKeeps')}</p>
+          {#if plan.conflicts.length > 0}
+            <p class="meta">{plan.conflicts.length === 1 ? t('wizard.conflictOne') : t('wizard.conflictMany', { n: plan.conflicts.length })}</p>
+          {/if}
+          {#if ownFolder}
+            <label class="field" style="margin-top: 10px">
+              <span>{t('wizard.folderOnDrive')}</span>
+              <input class="input" bind:value={destFolder} placeholder="Foto's / Vakantie 2026" />
+              <span class="small muted">{t('wizard.saveToFolderNote')}</span>
+            </label>
+            <button type="button" class="link-btn" onclick={() => (ownFolder = false)}>{t('wizard.useDateFolders')}</button>
+          {:else}
+            <p class="meta">{t('wizard.dateFolders', { folders: folderExample(settings) })} <button type="button" class="link-btn" onclick={() => (ownFolder = true)}>{t('wizard.ownFolder')}</button></p>
+          {/if}
           {#if plan.issues.length > 0}
             <div class="callout warn" style="margin-top: 14px">
               <strong>{t('wizard.cannotYet')}</strong>
@@ -630,16 +750,25 @@
               </ul>
             </div>
           {/if}
-          <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
-            <button class="btn btn-secondary" onclick={() => (step = viaAll ? 'card' : 'choose')}>{t('common.back')}</button>
+          <div class="wizard-foot flat">
+            <button class="btn btn-secondary" onclick={() => (step = viaAll ? 'which' : 'choose')}>{t('common.back')}</button>
             <span class="push"></span>
             {#if plan.can_start}
-              <button class="btn btn-primary btn-lg" onclick={onConfirmClick}>{t('wizard.yesPut')}</button>
+              <button class="btn btn-primary btn-lg" disabled={ownFolder && !destFolder.trim()} onclick={onConfirmClick}>{t('wizard.yesPut')}</button>
             {:else}
               <button class="btn btn-secondary btn-lg" onclick={finish}>{t('common.close')}</button>
             {/if}
           </div>
         {/if}
+      {:else if step === 'conflicts' && plan}
+        <h1>{t('wizard.conflictsTitle', { n: plan.conflicts.length })}</h1>
+        <p class="lead">{t('wizard.conflictsSub')}</p>
+        <div class="wizard-foot flat">
+          <button class="btn btn-secondary" onclick={() => (step = 'confirm')}>{t('common.back')}</button>
+          <span class="push"></span>
+          <button class="btn btn-secondary btn-lg" onclick={() => (step = 'conflict')}>{t('wizard.conflictsEach')}</button>
+          <button class="btn btn-primary btn-lg" onclick={skipAll}>{t('wizard.conflictsSkip')}</button>
+        </div>
       {:else if step === 'conflict' && currentConflict}
         <h1>{t('wizard.conflictTitle')}</h1>
         {#if (plan?.conflicts.length ?? 0) > 1}
@@ -661,7 +790,7 @@
             </div>
           </div>
         </div>
-        <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
+        <div class="wizard-foot flat">
           <button class="btn btn-primary btn-lg" onclick={() => decideConflict(false)}>
             {t('wizard.skip')} <span class="sub">{t('wizard.skipSub')}</span>
           </button>
@@ -703,7 +832,7 @@
         {#if failureMessage && failureMessage !== pausedBody() && pauseInfo?.state !== 'paused_card' && pauseInfo?.state !== 'paused_drive' && pauseInfo?.state !== 'paused_full'}
           <div class="callout err" style="margin-top: 10px">{failureMessage}</div>
         {/if}
-        <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
+        <div class="wizard-foot flat">
           <button class="btn btn-secondary" onclick={finish}>{t('common.stop')}</button>
           <span class="push"></span>
           <button class="btn btn-primary btn-lg" disabled={jobBusy} onclick={resume}>
@@ -725,23 +854,30 @@
           {:else}
             <h1>{t('wizard.doneTitle')}</h1>
             <p class="lead">{doneSentence}</p>
-            <p class="meta">{t('wizard.doneCardStays')}</p>
+            {#if sourceIsCard}<p class="meta">{t('wizard.doneCardStays')}</p>{/if}
             {#if outcome.skipped > 0 || outcome.failed > 0}
               <p class="small muted" style="margin-top: 6px">
                 {#if outcome.skipped > 0}{t('wizard.skipped', { n: outcome.skipped })}{/if}{#if outcome.skipped > 0 && outcome.failed > 0} · {/if}{#if outcome.failed > 0}{t('wizard.failed', { n: outcome.failed })}{/if}
               </p>
             {/if}
             <div class="done-actions">
-              <button class="btn btn-primary btn-lg" disabled={ejecting} onclick={eject}>
-                {#if ejecting}<span class="spinner" style="border-color: rgba(255, 255, 255, 0.4); border-top-color: #fff"></span>{/if}
-                {t('wizard.ejectSafe')}
-              </button>
-              <button class="btn btn-secondary btn-lg" disabled={undoBusy || outcome.done === 0} onclick={undo}>
+              {#if outcome.done > 0}
+                <button class="btn btn-primary btn-lg" onclick={viewSaved}>{t('wizard.viewSaved')}</button>
+              {/if}
+              {#if source?.looks_like_card || source?.volume.is_removable}
+                <button class="btn btn-secondary btn-lg" disabled={ejecting} onclick={eject}>
+                  {#if ejecting}<span class="spinner"></span>{/if}
+                  {t('wizard.ejectSafe')}
+                </button>
+              {/if}
+              <button class="btn btn-secondary btn-lg" onclick={finish}>{t('common.done')}</button>
+            </div>
+            {#if outcome.done > 0}
+              <button class="btn btn-ghost" style="margin-top: 10px" disabled={undoBusy} onclick={undo}>
                 {#if undoBusy}<span class="spinner"></span>{/if}
                 {t('wizard.undo')}
               </button>
-              <button class="btn btn-ghost" onclick={finish}>{t('common.done')}</button>
-            </div>
+            {/if}
           {/if}
         </div>
       {:else if step === 'ejected'}
@@ -750,14 +886,17 @@
           <h1>{t('wizard.ejectedTitle')}</h1>
           <p class="lead">{t('wizard.ejectedBody')}</p>
           <div class="done-actions">
-            <button class="btn btn-primary btn-lg" onclick={finish}>{t('common.done')}</button>
+            {#if jobId && (outcome?.done ?? 0) > 0}
+              <button class="btn btn-primary btn-lg" onclick={viewSaved}>{t('wizard.viewSaved')}</button>
+            {/if}
+            <button class="btn btn-secondary btn-lg" onclick={finish}>{t('common.done')}</button>
           </div>
         </div>
       {:else if step === 'eject_failed'}
         <h1>{t('wizard.ejectFailedTitle')}</h1>
         <div class="callout warn" style="margin-bottom: 12px">{ejectError ?? t('wizard.ejectFailedBody')}</div>
         <p class="meta">{t('wizard.photosSaved')}</p>
-        <div class="wizard-foot" style="padding-left: 0; padding-right: 0">
+        <div class="wizard-foot flat">
           <button class="btn btn-secondary" onclick={finish}>{t('wizard.closeAnyway')}</button>
           <span class="push"></span>
           <button class="btn btn-primary btn-lg" disabled={ejecting} onclick={eject}>{t('common.retry')}</button>
@@ -768,6 +907,11 @@
 </div>
 
 <style>
+  .flat { padding-left: 0; padding-right: 0; }
+  .big-icon { width: 104px; height: 104px; margin: 0 auto 16px; border-radius: 28px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; }
+  .from-to { display: flex; align-items: center; justify-content: center; gap: 24px; margin: 16px 0; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
+  .from-to .end { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; text-align: center; overflow-wrap: anywhere; font-size: 18px; }
+  .from-to .arrow { color: var(--primary); }
   .lead { font-size: 21px; font-weight: 600; color: var(--ink); margin: 4px 0 6px; }
   .meta { font-size: 16px; color: var(--muted); margin: 0 0 10px; }
   .samples { display: flex; gap: 10px; margin: 14px 0; flex-wrap: wrap; }

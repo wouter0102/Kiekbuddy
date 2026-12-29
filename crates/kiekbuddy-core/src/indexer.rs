@@ -97,7 +97,7 @@ fn is_skipped_dir(entry: &DirEntry, is_system: bool) -> bool {
     false
 }
 
-fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -107,8 +107,8 @@ fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
 
 /// Scan `root` for photos and upsert them into the index under `volume_id`.
 ///
-/// `progress(photos_seen, current_path)` is called periodically. The scan runs
-/// inside one transaction: either the whole scan is committed or nothing is.
+/// `progress(photos_seen, current_path)` is called for every file, never while
+/// the database is locked, so the caller may pause the scan in it.
 pub fn scan_volume(
     store: &mut Store,
     volume_id: &str,
@@ -161,10 +161,8 @@ pub fn scan_volume_in_roots(
     // Existing rows for this volume: unchanged files (same size + mtime) only
     // get their `last_seen_at` touched, skipping EXIF parsing and hashing.
     let existing = store.photos_by_volume(volume_id)?;
-    store.conn.execute_batch("BEGIN IMMEDIATE")?;
-    // Commit in short batches so a long scan of an external HDD never holds
-    // SQLite's single write lock for minutes: volume polling, card insertion
-    // and other small writes can slip in between batches.
+    // Files are read without holding SQLite's single write lock; results are
+    // written in short bursts, so noticing a card or saving photos never waits.
     // Large drives (e.g. 5 TB photo archives) can take hours to index. Pause
     // briefly after every new/updated photo so the UI's thumbnails, clicks and
     // other disk reads get a turn instead of the scan saturating the drive.
@@ -174,18 +172,8 @@ pub fn scan_volume_in_roots(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(8)
         .min(200);
-    let mut pending_writes: usize = 0;
-    let mut last_commit = Instant::now();
-    let flush_batch =
-        |store: &Store, pending: &mut usize, last_commit: &mut Instant| -> CoreResult<()> {
-            if *pending >= 100 || last_commit.elapsed() >= Duration::from_millis(200) {
-                store.conn.execute_batch("COMMIT")?;
-                store.conn.execute_batch("BEGIN IMMEDIATE")?;
-                *pending = 0;
-                *last_commit = Instant::now();
-            }
-            Ok(())
-        };
+    let mut pending: Vec<Found> = Vec::new();
+    let mut last_write = Instant::now();
     let result: CoreResult<()> = (|| {
         for start in &starts {
             let skip_top_system = is_system && start == root;
@@ -204,10 +192,15 @@ pub fn scan_volume_in_roots(
                         continue;
                     }
                 };
+                if pending.len() >= 100 || last_write.elapsed() >= Duration::from_millis(500) {
+                    write_found(store, volume_id, &scan_started, &mut pending)?;
+                    last_write = Instant::now();
+                }
                 if !entry.file_type().is_file() {
                     continue;
                 }
                 let path = entry.path();
+                progress(stats.photos_seen, path);
                 let ext = exif::ext_lower(path);
                 if !exif::is_media_path(path) {
                     continue;
@@ -231,9 +224,7 @@ pub fn scan_volume_in_roots(
                 if let Some(old) = existing.get(&rel_key) {
                     if old.size_bytes == size_bytes && old.mtime_ns == mtime {
                         // Unchanged since the last scan: no file reads at all.
-                        store.touch_photo_seen(old.id, &scan_started)?;
-                        pending_writes += 1;
-                        flush_batch(store, &mut pending_writes, &mut last_commit)?;
+                        pending.push(Found::Unchanged(old.id));
                         stats.photos_seen += 1;
                         stats.photos_unchanged += 1;
                         if old.taken_local.is_none() {
@@ -246,9 +237,6 @@ pub fn scan_volume_in_roots(
                             crate::dates::year_month_parts(old.taken_local.as_deref()).0
                         {
                             *stats.by_year.entry(y).or_insert(0) += 1;
-                        }
-                        if stats.photos_seen % 50 == 0 {
-                            progress(stats.photos_seen, path);
                         }
                         continue;
                     }
@@ -265,21 +253,17 @@ pub fn scan_volume_in_roots(
                 };
                 let partial = hashing::partial_hash_file(path).ok();
                 let gps = md.gps.map(|g| (g.lat, g.lon));
-                store.upsert_indexed_photo(
-                    volume_id,
-                    &rel,
-                    &filename,
-                    &ext,
+                pending.push(Found::Read {
+                    rel,
+                    filename,
+                    ext,
                     size_bytes,
                     mtime,
-                    md.taken_local.as_deref(),
+                    taken_local: md.taken_local.clone(),
                     date_source,
-                    partial.as_deref(),
+                    partial,
                     gps,
-                    &scan_started,
-                )?;
-                pending_writes += 1;
-                flush_batch(store, &mut pending_writes, &mut last_commit)?;
+                });
                 if scan_yield_ms > 0 {
                     std::thread::sleep(Duration::from_millis(scan_yield_ms));
                 }
@@ -293,17 +277,13 @@ pub fn scan_volume_in_roots(
                 if let Some(y) = crate::dates::year_month_parts(md.taken_local.as_deref()).0 {
                     *stats.by_year.entry(y).or_insert(0) += 1;
                 }
-                if stats.photos_seen % 50 == 0 {
-                    progress(stats.photos_seen, path);
-                }
             }
         }
-        Ok(())
+        write_found(store, volume_id, &scan_started, &mut pending)
     })();
 
     match result {
         Ok(()) => {
-            store.conn.execute_batch("COMMIT")?;
             stats.photos_inserted_or_updated = stats.photos_seen;
             if stats.errors.is_empty() && stats.skipped_locked_dirs == 0 {
                 stats.missing_marked =
@@ -320,11 +300,72 @@ pub fn scan_volume_in_roots(
             progress(stats.photos_seen, root);
             Ok(stats)
         }
-        Err(e) => {
-            let _ = store.conn.execute_batch("ROLLBACK");
-            Err(e)
+        Err(e) => Err(e),
+    }
+}
+
+/// A file met during a scan, waiting to be written to the index.
+enum Found {
+    Unchanged(i64),
+    Read {
+        rel: String,
+        filename: String,
+        ext: String,
+        size_bytes: u64,
+        mtime: i64,
+        taken_local: Option<String>,
+        date_source: &'static str,
+        partial: Option<String>,
+        gps: Option<(f64, f64)>,
+    },
+}
+
+fn write_found(
+    store: &Store,
+    volume_id: &str,
+    scan_started: &str,
+    found: &mut Vec<Found>,
+) -> CoreResult<()> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    // Rolls back by itself when a write fails.
+    let tx = rusqlite::Transaction::new_unchecked(
+        &store.conn,
+        rusqlite::TransactionBehavior::Immediate,
+    )?;
+    for item in found.drain(..) {
+        match item {
+            Found::Unchanged(id) => store.touch_photo_seen(id, scan_started)?,
+            Found::Read {
+                rel,
+                filename,
+                ext,
+                size_bytes,
+                mtime,
+                taken_local,
+                date_source,
+                partial,
+                gps,
+            } => {
+                store.upsert_indexed_photo(
+                    volume_id,
+                    &rel,
+                    &filename,
+                    &ext,
+                    size_bytes,
+                    mtime,
+                    taken_local.as_deref(),
+                    date_source,
+                    partial.as_deref(),
+                    gps,
+                    scan_started,
+                )?;
+            }
         }
     }
+    tx.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -530,5 +571,32 @@ mod tests {
             &mut |_, _| {},
         );
         assert!(err.is_err());
+    }
+
+    /// A drive being counted must never keep a card or a copy waiting.
+    #[test]
+    fn others_can_write_while_a_drive_is_being_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("drive");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..150 {
+            testutil::write_jpeg(&root.join(format!("IMG_{i:04}.jpg")), [i as u8, 40, 60]);
+        }
+        let db = dir.path().join("k.db");
+        let mut store = Store::open(&db).unwrap();
+        let other = Store::open(&db).unwrap();
+        other
+            .conn
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        let mut writes = 0;
+        scan_volume(&mut store, "fake:drive", &root, &mut |seen, _| {
+            if seen < 150 {
+                other.add_event(None, "test", "{}").expect("not locked");
+                writes += 1;
+            }
+        })
+        .unwrap();
+        assert!(writes > 0);
     }
 }

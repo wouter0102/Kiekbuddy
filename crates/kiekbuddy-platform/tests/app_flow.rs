@@ -1753,3 +1753,13 @@ fn a_photo_removed_outside_the_app_disappears_when_deleting_it() {
     assert_eq!(report.kept[0].reason, "missing_on_source");
     assert!(env.svc.library(&PhotoFilter::default()).unwrap().is_empty());
 }
+
+#[test]
+fn a_card_is_counted_before_it_is_read() {
+    let env = build_env();
+    let count = env.svc.count_card("fake:card").unwrap();
+    let scan = env.svc.scan_card("fake:card").unwrap();
+    assert_eq!(count.photos, scan.photos.len());
+    assert_eq!(count.total_bytes, scan.total_bytes);
+    assert!(!count.samples.is_empty());
+}

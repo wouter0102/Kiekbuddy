@@ -643,6 +643,11 @@ export function createMockBackend(): Backend {
       cardPhotos.set(volume_id, list.filter((p) => !remove.has(p.rel_path)));
       return { removed: [...remove], kept: [] };
     },
+    async hold_scan() {},
+    async card_count(volume_id) {
+      const list = cardPhotos.get(volume_id) ?? [];
+      return { photos: list.length, total_bytes: list.reduce((s, p) => s + p.size_bytes, 0), samples: list.slice(0, 6).map((p) => p.rel_path) };
+    },
     async card_scan(volume_id) {
       const vol = volumes.find((v) => v.volume.id === volume_id);
       if (!vol || !vol.online) throw new ApiError('the card is not available', 'drive_missing');

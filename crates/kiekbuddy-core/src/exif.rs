@@ -7,7 +7,7 @@
 //! range-validated, and `(0, 0)` ("null island") discarded as invalid.
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use crate::dates;
@@ -148,7 +148,36 @@ pub fn read_media_metadata<P: AsRef<Path>>(path: P) -> PhotoMetadata {
     read_metadata(path)
 }
 
+/// Raw and TIFF files keep their dates at the front, but the EXIF reader loads
+/// them whole (25-50 MB each). Try the front first.
+const RAW_HEAD: u64 = 1024 * 1024;
+
+fn read_exif_head(path: &Path) -> Option<exif::Exif> {
+    let mut head = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(RAW_HEAD)
+        .read_to_end(&mut head)
+        .ok()?;
+    let found = exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut std::io::Cursor::new(head))
+        .or_else(|e| e.distill_partial_result(|_| {}))
+        .ok()?;
+    // `DateTime` alone may be an edit date, so then look at the whole file.
+    found
+        .get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)
+        .is_some()
+        .then_some(found)
+}
+
 fn read_exif(path: &Path) -> Option<exif::Exif> {
+    let ext = ext_lower(path);
+    if RAW_EXTS.contains(&ext.as_str()) || ext.starts_with("tif") {
+        if let Some(found) = read_exif_head(path) {
+            return Some(found);
+        }
+    }
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
     exif::Reader::new().read_from_container(&mut reader).ok()
@@ -340,5 +369,21 @@ mod tests {
         std::fs::write(&none, b"not a jpeg").unwrap();
         assert!(read_gps(&none).is_none());
         assert!(read_taken_date(&none).is_none());
+    }
+
+    #[test]
+    fn a_raw_date_is_found_without_loading_the_whole_file() {
+        let jpeg = crate::testutil::exif_jpeg_bytes(Some("2024:07:14 10:22:31"));
+        let at = jpeg.windows(6).position(|w| w == b"Exif\0\0").unwrap() + 6;
+        let mut raw = jpeg[at..].to_vec();
+        raw.resize(5 * 1024 * 1024, 0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.nef");
+        std::fs::write(&path, raw).unwrap();
+        assert!(read_exif_head(&path).is_some());
+        assert_eq!(
+            read_metadata(&path).taken_local.as_deref(),
+            Some("2024-07-14T10:22:31")
+        );
     }
 }

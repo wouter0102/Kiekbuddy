@@ -306,7 +306,7 @@ impl Store {
     fn init(&self) -> CoreResult<()> {
         // Wait briefly when another connection is writing (e.g. a background
         // index scan on a separate connection) instead of failing immediately.
-        let _ = self.conn.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = self.conn.busy_timeout(std::time::Duration::from_secs(20));
         // WAL for file databases; in-memory silently keeps its own journal mode.
         let _ = self.conn.pragma_update(None, "journal_mode", "WAL");
         // NORMAL is safe with WAL and much faster for bulk indexing (thousands
@@ -878,6 +878,19 @@ impl Store {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), photo_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The sizes of all known photos: a file with another size is surely new.
+    pub fn photo_sizes(&self) -> CoreResult<std::collections::HashSet<u64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT size_bytes FROM photos WHERE missing = 0")?;
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|n| n.max(0) as u64)
+            .collect())
     }
 
     /// Whether this drive's photos were ever read, also when none are left.
