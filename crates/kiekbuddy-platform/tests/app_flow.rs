@@ -1763,3 +1763,49 @@ fn a_card_is_counted_before_it_is_read() {
     assert_eq!(count.total_bytes, scan.total_bytes);
     assert!(!count.samples.is_empty());
 }
+
+#[test]
+fn the_plan_names_exactly_the_folders_that_are_made() {
+    let mut env = build_env();
+    let folder = "Foto's/Vakantie: 1";
+    for chosen in [None, Some(folder)] {
+        let plan = env
+            .svc
+            .plan_ingest_to_folder("fake:card", None, None, Some("fake:B"), chosen)
+            .unwrap();
+        assert!(plan.folders.iter().all(|f| !f.exists));
+        let job = env
+            .svc
+            .start_ingest_to_folder("fake:card", None, None, Some("fake:B"), chosen, &[])
+            .unwrap();
+        let out = env.svc.run_job(&job.id).unwrap();
+        assert_eq!(
+            out.done,
+            plan.folders.iter().map(|f| f.photos).sum::<usize>()
+        );
+        for f in &plan.folders {
+            let files = fs::read_dir(env.drive_b.join(&f.path)).unwrap().count();
+            assert_eq!(files, f.photos, "{}", f.path);
+        }
+        env.svc.undo_job(&job.id).unwrap();
+    }
+}
+
+#[test]
+fn photos_can_go_into_a_folder_that_is_already_there() {
+    let env = build_env();
+    fs::create_dir_all(env.drive_b.join("Mijn map/Zomer")).unwrap();
+    let plan = env
+        .svc
+        .plan_ingest_to_folder(
+            "fake:card",
+            None,
+            None,
+            Some("fake:B"),
+            Some("Mijn map/Zomer"),
+        )
+        .unwrap();
+    assert_eq!(plan.folders.len(), 1);
+    assert_eq!(plan.folders[0].path, "Mijn map/Zomer");
+    assert!(plan.folders[0].exists);
+}

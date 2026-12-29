@@ -86,7 +86,18 @@ pub struct IngestPlan {
     pub batch_duplicates: Vec<String>,
     /// Items that cannot be placed (drive missing, year outside plan, ...).
     pub issues: Vec<PlanIssue>,
+    /// The folders the new photos go into, exactly as they will be made.
+    pub folders: Vec<PlanFolder>,
     pub can_start: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanFolder {
+    /// Relative to the drive, `/` separated.
+    pub path: String,
+    pub photos: usize,
+    /// Already on the drive; otherwise it will be made.
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1775,9 +1786,22 @@ impl AppService {
         }
 
         let explicit_folder = match destination_folder {
-            Some(folder) => Some(pathing::clean_folder(folder).ok_or_else(|| {
-                CoreError::InvalidInput("choose a folder on the drive".to_string())
-            })?),
+            Some(folder) => {
+                // An existing folder keeps its name, whatever is in it.
+                let existing = pathing::normalize_rel(folder);
+                let is_there = !existing.is_empty()
+                    && destination_volume_id
+                        .and_then(|id| self.roots.get(id))
+                        .and_then(|root| pathing::safe_join_rel(root, &existing))
+                        .is_some_and(|dir| dir.is_dir());
+                Some(if is_there {
+                    existing
+                } else {
+                    pathing::clean_folder(folder).ok_or_else(|| {
+                        CoreError::InvalidInput("choose a folder on the drive".to_string())
+                    })?
+                })
+            }
             None => None,
         };
 
@@ -1917,7 +1941,29 @@ impl AppService {
         } else {
             target_names.join(" en ")
         };
+        // Photos the user already has are normally skipped, so they make no folder.
+        let known: HashSet<&str> = conflicts.iter().map(|c| c.rel_path.as_str()).collect();
+        let mut per_folder: std::collections::BTreeMap<(&str, &str), usize> = Default::default();
+        for item in &planned {
+            if !known.contains(item.rel_path.as_str()) {
+                if let Some((dir, _)) = item.dest_rel_path.rsplit_once('/') {
+                    *per_folder.entry((&item.dest_volume_id, dir)).or_insert(0) += 1;
+                }
+            }
+        }
+        let folders = per_folder
+            .into_iter()
+            .map(|((volume, dir), photos)| PlanFolder {
+                path: dir.to_string(),
+                photos,
+                exists: self
+                    .roots
+                    .get(volume)
+                    .is_some_and(|root| pathing::join_rel(root, dir).is_dir()),
+            })
+            .collect();
         let plan = IngestPlan {
+            folders,
             volume_id: volume_id.to_string(),
             album,
             selected_count: chosen.len(),

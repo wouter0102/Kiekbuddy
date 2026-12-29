@@ -242,6 +242,13 @@ export interface PlanIssue {
   detail?: string | null;
 }
 
+export interface PlanFolder {
+  path: string;
+  photos: number;
+  /** Already on the drive; otherwise it will be made. */
+  exists: boolean;
+}
+
 export interface IngestPlan {
   volume_id: string;
   album: Album | null;
@@ -250,6 +257,8 @@ export interface IngestPlan {
   conflicts: ConflictItem[];
   batch_duplicates: string[];
   issues: PlanIssue[];
+  /** Exactly the folders the new photos go into. */
+  folders: PlanFolder[];
   can_start: boolean;
 }
 

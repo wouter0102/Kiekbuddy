@@ -1,11 +1,11 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { onDestroy, onMount, untrack } from 'svelte';
-  import type { Backend, CardCount, CardScan, ConflictItem, ConnectedVolume, IngestPlan, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
+  import type { Backend, CardCount, CardScan, ConflictItem, ConnectedVolume, FolderNode, IngestPlan, PlanFolder, PlanIssue, RunOutcome, Settings, UndoReport } from '../types';
   import CardThumb from './CardThumb.svelte';
   import CheckProgress from './CheckProgress.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
-  import { photoCount, formatDate, formatGB, volumeDisplayName, folderExample } from '../format';
+  import { photoCount, formatDate, formatGB, volumeDisplayName } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { enterDialog, trapTabKey } from '../a11y';
@@ -31,7 +31,7 @@
     onDone: (viewJobId?: string) => Promise<void> | void;
   } = $props();
 
-  type Step = 'insert' | 'source' | 'scanning' | 'where' | 'which' | 'choose' | 'checking' | 'confirm' | 'conflicts' | 'conflict' | 'copying' | 'paused' | 'done' | 'ejected' | 'eject_failed';
+  type Step = 'insert' | 'source' | 'scanning' | 'where' | 'which' | 'choose' | 'checking' | 'confirm' | 'folder' | 'folderPick' | 'folderNew' | 'conflicts' | 'conflict' | 'copying' | 'paused' | 'done' | 'ejected' | 'eject_failed';
 
   let step = $state<Step>('scanning');
   let activeId = $state<string | null>(initialVolumeId);
@@ -103,10 +103,59 @@
   });
 
   let destinationId = $state<string | null>(null);
-  /** Set when the user picks a folder instead of folders by date. */
-  let ownFolder = $state(false);
-  let destFolder = $state('');
-  const folderArg = $derived(ownFolder && destFolder.trim() ? destFolder.trim() : null);
+  /** The folder the user picked or named; `null` = folders by date. */
+  let folder = $state<string | null>(null);
+  const crumbs = (path: string) => path.split('/').join(' › ');
+
+  // ---- picking an existing folder -------------------------------------------
+  let browseAt = $state('');
+  let browseList = $state<FolderNode[] | null>(null);
+  let browseError = $state<string | null>(null);
+  async function browse(path: string) {
+    step = 'folderPick';
+    browseAt = path;
+    browseList = null;
+    browseError = null;
+    try {
+      const found = await backend.browse_folders(destinationId ?? '', path || null);
+      if (browseAt === path) browseList = found;
+    } catch (e) {
+      if (browseAt === path) browseError = errorMessage(e);
+    }
+  }
+  function browseUp() {
+    if (browseAt) void browse(browseAt.split('/').slice(0, -1).join('/'));
+    else step = 'folder';
+  }
+  // ---- naming a new one ------------------------------------------------------
+  let newParent = $state("Foto's");
+  let newFrom = $state<'folder' | 'folderPick'>('folder');
+  let newName = $state('');
+  const newPath = $derived([newParent, newName.trim().replace(/[\\/]+/g, '-')].filter(Boolean).join('/'));
+  function nameFolder(parent: string, from: 'folder' | 'folderPick') {
+    newParent = parent;
+    newFrom = from;
+    newName = '';
+    step = 'folderNew';
+  }
+  function useFolder(path: string | null) {
+    folder = path;
+    void goConfirm();
+  }
+
+  // ---- the folders on the last check ----------------------------------------
+  const FEW = 3;
+  let allFolders = $state(false);
+  /** Folders under the folder they share: "Foto's › 2026 › juli" and its days. */
+  const folderGroups = $derived.by(() => {
+    const groups = new Map<string, PlanFolder[]>();
+    const list = plan?.folders ?? [];
+    for (const f of allFolders ? list : list.slice(0, FEW)) {
+      const parent = f.path.split('/').slice(0, -1).join('/');
+      groups.set(parent, [...(groups.get(parent) ?? []), f]);
+    }
+    return [...groups];
+  });
   let destinationChoices = $derived.by<ConnectedVolume[]>(() => {
     const online = volumes.filter((v) => v.online && v.volume.id !== activeId);
     const pref = settings?.destination_volume_id;
@@ -125,6 +174,7 @@
     void load(id);
   }
   function chooseDestination(id: string) {
+    if (id !== destinationId) folder = null;
     destinationId = id;
     step = 'which';
   }
@@ -222,6 +272,9 @@
         return 1;
       case 'checking':
       case 'confirm':
+      case 'folder':
+      case 'folderPick':
+      case 'folderNew':
       case 'conflicts':
       case 'conflict':
         return 2;
@@ -245,6 +298,8 @@
         ? t('wizard.helpWhere')
         : step === 'which'
           ? t('wizard.helpWhich')
+          : step === 'folder' || step === 'folderPick' || step === 'folderNew'
+            ? t('wizard.helpFolder')
           : t('wizard.helpSafe'),
   );
 
@@ -256,6 +311,7 @@
     if (!outcome) return '';
     if (outcome.done === 0 && outcome.failed === 0) return t('wizard.doneHadAll');
     const n = photoCount(outcome.done);
+    if (destinationName && folder) return t('wizard.doneInFolder', { count: n, name: destinationName, folder: folder.split('/').pop() ?? folder });
     return destinationName ? t('wizard.doneOnDrive', { count: n, name: destinationName }) : t('wizard.doneSaved', { count: n });
   });
 
@@ -288,6 +344,7 @@
     const mine = run;
     activeId = id;
     destinationId = null;
+    folder = null;
     step = 'scanning';
     scanError = null;
     scan = null;
@@ -366,12 +423,12 @@
     planError = null;
     busyReading = true;
     try {
-      const made = await backend.plan_ingest(sourceId(), [...selected], null, destinationId, null);
+      const made = await backend.plan_ingest(sourceId(), [...selected], null, destinationId, folder);
       if (mine !== run) return;
       plan = made;
       conflictIdx = 0;
       keepDups = [];
-      ownFolder = false;
+      allFolders = false;
     } catch (e) {
       if (mine !== run) return;
       plan = null;
@@ -421,7 +478,7 @@
     step = 'copying';
     jobBusy = true;
     try {
-      const job = await backend.start_ingest(sourceId(), [...selected], null, keepDups, destinationId, folderArg);
+      const job = await backend.start_ingest(sourceId(), [...selected], null, keepDups, destinationId, folder);
       jobId = job.id;
       await runJob(job.id);
     } catch (e) {
@@ -726,19 +783,31 @@
             <span class="arrow" aria-hidden="true"><Icon name="right" size={34} /></span>
             <div class="end"><Icon name="drive" size={40} /><span class="small muted">{t('wizard.to')}</span><strong>{destinationName}</strong></div>
           </div>
-          <p class="meta">{t('wizard.cardKeeps')}</p>
-          {#if plan.conflicts.length > 0}
-            <p class="meta">{plan.conflicts.length === 1 ? t('wizard.conflictOne') : t('wizard.conflictMany', { n: plan.conflicts.length })}</p>
-          {/if}
-          {#if ownFolder}
-            <label class="field" style="margin-top: 10px">
-              <span>{t('wizard.folderOnDrive')}</span>
-              <input class="input" bind:value={destFolder} placeholder="Foto's / Vakantie 2026" />
-              <span class="small muted">{t('wizard.saveToFolderNote')}</span>
-            </label>
-            <button type="button" class="link-btn" onclick={() => (ownFolder = false)}>{t('wizard.useDateFolders')}</button>
-          {:else}
-            <p class="meta">{t('wizard.dateFolders', { folders: folderExample(settings) })} <button type="button" class="link-btn" onclick={() => (ownFolder = true)}>{t('wizard.ownFolder')}</button></p>
+          <p class="meta">{t('wizard.cardKeeps')} {#if plan.conflicts.length > 0}{plan.conflicts.length === 1 ? t('wizard.conflictOne') : t('wizard.conflictMany', { n: plan.conflicts.length })}{/if}</p>
+          {#if plan.folders.length > 0}
+            <div class="folders">
+              <div class="row between wrap" style="gap: 10px">
+                <h2>{folder ? t('wizard.foldersOne') : plan.folders.length === 1 ? t('wizard.foldersOne') : t('wizard.foldersMany', { n: plan.folders.length })}</h2>
+                <button type="button" class="btn btn-secondary btn-sm" onclick={() => (step = 'folder')}><Icon name="folder" /> {t('wizard.otherFolder')}</button>
+              </div>
+              {#each folderGroups as [parent, list] (parent)}
+                <div class="folder-parent">{crumbs([destinationName, parent].filter(Boolean).join('/'))}</div>
+                <ul class="list-reset">
+                  {#each list as f (f.path)}
+                    <li class="folder-row">
+                      <Icon name="folder" size={24} />
+                      <strong>{f.path.split('/').pop()}</strong>
+                      <span class="small muted">{photoCount(f.photos)}</span>
+                      <span class="push"></span>
+                      <span class="small muted">{f.exists ? t('wizard.folderExists') : t('wizard.folderMade')}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/each}
+              {#if plan.folders.length > FEW && !allFolders}
+                <button type="button" class="btn btn-ghost btn-sm" onclick={() => (allFolders = true)}>{t('wizard.allFolders', { n: plan.folders.length })}</button>
+              {/if}
+            </div>
           {/if}
           {#if plan.issues.length > 0}
             <div class="callout warn" style="margin-top: 14px">
@@ -750,16 +819,83 @@
               </ul>
             </div>
           {/if}
-          <div class="wizard-foot flat">
+          <div class="wizard-foot flat stay">
             <button class="btn btn-secondary" onclick={() => (step = viaAll ? 'which' : 'choose')}>{t('common.back')}</button>
             <span class="push"></span>
             {#if plan.can_start}
-              <button class="btn btn-primary btn-lg" disabled={ownFolder && !destFolder.trim()} onclick={onConfirmClick}>{t('wizard.yesPut')}</button>
+              <button class="btn btn-primary btn-lg" onclick={onConfirmClick}>{t('wizard.yesPut')}</button>
             {:else}
               <button class="btn btn-secondary btn-lg" onclick={finish}>{t('common.close')}</button>
             {/if}
           </div>
         {/if}
+      {:else if step === 'folder'}
+        <h1>{t('wizard.folderTitle')}</h1>
+        <div class="source-list">
+          <button class="source-row" onclick={() => useFolder(null)}>
+            <span class="source-icon" aria-hidden="true"><Icon name="calendar" size={28} /></span>
+            <span class="source-main"><strong>{t('wizard.folderByDate')}</strong><span class="small muted">{t('wizard.folderByDateSub')}</span></span>
+            <span aria-hidden="true"><Icon name="right" size={24} /></span>
+          </button>
+          <button class="source-row" onclick={() => browse('')}>
+            <span class="source-icon" aria-hidden="true"><Icon name="folder" size={28} /></span>
+            <span class="source-main"><strong>{t('wizard.folderExisting')}</strong><span class="small muted">{t('wizard.folderExistingSub', { name: destinationName })}</span></span>
+            <span aria-hidden="true"><Icon name="right" size={24} /></span>
+          </button>
+          <button class="source-row" onclick={() => nameFolder("Foto's", 'folder')}>
+            <span class="source-icon" aria-hidden="true"><Icon name="folderNew" size={28} /></span>
+            <span class="source-main"><strong>{t('wizard.folderNew')}</strong><span class="small muted">{t('wizard.folderNewSub')}</span></span>
+            <span aria-hidden="true"><Icon name="right" size={24} /></span>
+          </button>
+        </div>
+        <div class="wizard-foot flat">
+          <button class="btn btn-secondary" onclick={() => (step = 'confirm')}>{t('common.back')}</button>
+        </div>
+      {:else if step === 'folderPick'}
+        <h1>{browseAt ? browseAt.split('/').pop() : t('wizard.pickTitle')}</h1>
+        <p class="meta">{crumbs([destinationName, browseAt].filter(Boolean).join('/'))}</p>
+        {#if browseError}
+          <div class="callout err" role="alert">{browseError}</div>
+        {:else if !browseList}
+          <div class="center" style="padding: 20px 0"><span class="spinner"></span></div>
+        {:else if browseList.length === 0}
+          <p class="meta">{browseAt ? t('wizard.pickNoneInside') : t('wizard.pickNone')}</p>
+        {:else}
+          <div class="source-list folder-list">
+            {#each browseList as f (f.rel_path)}
+              <button class="source-row" onclick={() => browse(f.rel_path)}>
+                <span class="source-icon" aria-hidden="true"><Icon name="folder" size={26} /></span>
+                <span class="source-main"><strong>{f.name}</strong></span>
+                <span aria-hidden="true"><Icon name="right" size={24} /></span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <div class="wizard-foot flat">
+          <button class="btn btn-secondary" onclick={browseUp}>{t('common.back')}</button>
+          <span class="push"></span>
+          {#if browseList}
+            <button class="btn btn-secondary" onclick={() => nameFolder(browseAt, 'folderPick')}><Icon name="folderNew" /> {t('wizard.newHere')}</button>
+          {/if}
+          {#if browseAt && !browseError}
+            <button class="btn btn-primary btn-lg" onclick={() => useFolder(browseAt)}>{t('wizard.pickThis')}</button>
+          {/if}
+        </div>
+      {:else if step === 'folderNew'}
+        <h1>{t('wizard.newTitle')}</h1>
+        <form onsubmit={(e) => { e.preventDefault(); if (newName.trim()) useFolder(newPath); }}>
+          <label class="field">
+            <span>{t('wizard.folderOnDrive')}</span>
+            <input class="input" bind:value={newName} placeholder={t('wizard.newPlaceholder')} />
+          </label>
+          <p class="meta" style="margin-top: 14px">{t('wizard.newWhere')}</p>
+          <p class="lead">{crumbs([destinationName, newParent].filter(Boolean).join('/'))} › {newName.trim() ? newPath.split('/').pop() : '…'}</p>
+          <div class="wizard-foot flat">
+            <button type="button" class="btn btn-secondary" onclick={() => (step = newFrom)}>{t('common.back')}</button>
+            <span class="push"></span>
+            <button type="submit" class="btn btn-primary btn-lg" disabled={!newName.trim()}>{t('common.next')}</button>
+          </div>
+        </form>
       {:else if step === 'conflicts' && plan}
         <h1>{t('wizard.conflictsTitle', { n: plan.conflicts.length })}</h1>
         <p class="lead">{t('wizard.conflictsSub')}</p>
@@ -908,8 +1044,15 @@
 
 <style>
   .flat { padding-left: 0; padding-right: 0; }
+  /* The way on is always in view, however long the list above it. */
+  .stay { position: sticky; bottom: 0; z-index: 2; background: var(--bg); border-top: 1px solid var(--border); }
   .big-icon { width: 104px; height: 104px; margin: 0 auto 16px; border-radius: 28px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; }
-  .from-to { display: flex; align-items: center; justify-content: center; gap: 24px; margin: 16px 0; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
+  .folders { margin: 16px 0; padding: 16px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
+  .folders h2 { font-size: 19px; margin: 0; }
+  .folder-parent { margin: 14px 0 2px; color: var(--muted); font-size: 16px; }
+  .folder-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 7px 0 7px 14px; }
+  .folder-list { max-height: 44vh; overflow-y: auto; padding: 4px; }
+  .from-to { display: flex; align-items: center; justify-content: center; gap: 24px; margin: 10px 0; padding: 12px 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
   .from-to .end { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; text-align: center; overflow-wrap: anywhere; font-size: 18px; }
   .from-to .arrow { color: var(--primary); }
   .lead { font-size: 21px; font-weight: 600; color: var(--ink); margin: 4px 0 6px; }

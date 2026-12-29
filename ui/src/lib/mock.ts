@@ -391,12 +391,15 @@ export function createMockBackend(): Backend {
     return { drive, vol };
   }
 
-  function destRelPath(year: number | null, month: number | null, filename: string): string {
-    if (year != null && month != null) return `Foto's/${year}/${year}-${pad(month)}/${filename}`;
-    return `Foto's/Onbekende datum/${filename}`;
+  function destRelPath(photo: CardPhoto, folder: string | null): string {
+    if (folder) return `${folder}/${photo.filename}`;
+    if (!photo.taken_local) return `Foto's/Onbekende datum/${photo.filename}`;
+    const [y, m, d] = photo.taken_local.slice(0, 10).split('-');
+    const month = new Date(Number(y), Number(m) - 1, 1).toLocaleString(settings.language === 'nl' ? 'nl-NL' : 'en-GB', { month: 'long' });
+    return `Foto's/${y}/${month}/${d} ${month} ${y}/${photo.filename}`;
   }
 
-  function computePlan(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id: string | null = null): { plan: IngestPlan; planned: { rel_path: string; dest_volume_id: string; dest_rel_path: string; photo: CardPhoto }[] } {
+  function computePlan(volume_id: string, selected: string[] | null, album_id: number | null, destination_volume_id: string | null = null, folder: string | null = null): { plan: IngestPlan; planned: { rel_path: string; dest_volume_id: string; dest_rel_path: string; photo: CardPhoto }[] } {
     const all = cardPhotos.get(volume_id) ?? [];
     const set = selected ? new Set(selected) : null;
     const chosen = set ? all.filter((p) => set.has(p.rel_path)) : all;
@@ -420,10 +423,21 @@ export function createMockBackend(): Backend {
         const vname = t.vol.volume.worker_name ?? t.vol.volume.label;
         const label = vname === t.drive.display_name ? vname : `${t.drive.display_name} · ${vname}`;
         if (!targets.includes(label)) targets.push(label);
-        planned.push({ rel_path: p.rel_path, dest_volume_id: t.vol.volume.id, dest_rel_path: destRelPath(p.taken_year, p.taken_month, p.filename), photo: p });
+        planned.push({ rel_path: p.rel_path, dest_volume_id: t.vol.volume.id, dest_rel_path: destRelPath(p, folder), photo: p });
       }
     }
+    const known = new Set(conflicts.map((c) => c.rel_path));
+    const perFolder = new Map<string, number>();
+    for (const x of planned) {
+      if (known.has(x.rel_path)) continue;
+      const dir = x.dest_rel_path.split('/').slice(0, -1).join('/');
+      perFolder.set(dir, (perFolder.get(dir) ?? 0) + 1);
+    }
+    const folders = [...perFolder].sort(([a], [b]) => a.localeCompare(b)).map(([path, n]) => ({
+      path, photos: n, exists: photos.some((x) => x.photo.volume_id === destination_volume_id && x.photo.rel_path.startsWith(`${path}/`)),
+    }));
     const plan: IngestPlan = {
+      folders,
       volume_id, album: albumById(album_id), selected_count: chosen.length,
       target_summary: targets.join(' en ') || '—', conflicts, batch_duplicates: [],
       issues, can_start: issues.length === 0 && chosen.length > 0,
@@ -667,11 +681,11 @@ export function createMockBackend(): Backend {
       };
       return scan;
     },
-    async plan_ingest(volume_id, selected, album_id, destination_volume_id = null, _destination_folder = null) {
-      return computePlan(volume_id, selected, album_id, destination_volume_id).plan;
+    async plan_ingest(volume_id, selected, album_id, destination_volume_id = null, destination_folder = null) {
+      return computePlan(volume_id, selected, album_id, destination_volume_id, destination_folder).plan;
     },
-    async start_ingest(volume_id, selected, album_id, keep_duplicates, destination_volume_id = null, _destination_folder = null) {
-      const { plan, planned } = computePlan(volume_id, selected, album_id, destination_volume_id);
+    async start_ingest(volume_id, selected, album_id, keep_duplicates, destination_volume_id = null, destination_folder = null) {
+      const { plan, planned } = computePlan(volume_id, selected, album_id, destination_volume_id, destination_folder);
       if (plan.selected_count === 0) throw new ApiError('no photos chosen', 'invalid_input');
       if (plan.issues.length > 0) throw new ApiError(plan.issues[0].message, plan.issues[0].code);
       const id = `mock-job-${nextJobId++}`;

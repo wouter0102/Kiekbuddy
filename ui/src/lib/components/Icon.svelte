@@ -45,7 +45,10 @@
 
   import i_info from '@tabler/icons/outline/info-circle.svg?raw';
 
+  import i_folderNew from '@tabler/icons/outline/folder-plus.svg?raw';
+
   const ICONS = {
+    folderNew: i_folderNew,
     info: i_info,
     photos: i_photos,
     card: i_card,
