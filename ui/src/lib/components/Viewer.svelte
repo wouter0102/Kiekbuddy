@@ -191,6 +191,13 @@
             previewSrc = url;
           })
           .catch(() => {});
+      } else {
+        backend
+          .quick_thumb({ photoId: item.photo.id })
+          .then((quick) => {
+            if (quick && token === preloadToken && !previewSrc) previewSrc = quick.data_url;
+          })
+          .catch(() => {});
       }
     }
     getPhotoImage(backend, item.photo.id, 'preview')

@@ -24,11 +24,13 @@ use crate::inventory::{self, InventoryReport};
 use crate::model::*;
 use crate::pathing;
 use crate::planner::{self, DriveCapacity, PlanProposal, YearSize};
-use crate::platform::{PlatformHandles, Thumbnailer};
+use crate::platform::{MountedVolume, PlatformHandles, Thumbnailer, VolumeProvider};
 use crate::{CoreError, CoreResult};
 
 pub const THUMB_SIZE: u32 = 320;
 pub const PREVIEW_SIZE: u32 = 1600;
+/// A bigger drive with a `DCIM` folder is a drive with a copy of a card on it.
+const CARD_MAX_BYTES: u64 = 1_100_000_000_000;
 const MAX_PIN_FAILURES: u32 = 5;
 const PIN_LOCK_MS: u64 = 60_000;
 
@@ -300,6 +302,8 @@ pub struct AppService {
     cache_pruning: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Progress of the running check, shared with the workers.
     pub task: std::sync::Arc<crate::task::TaskProgress>,
+    /// Counts ejected drives, see [`AppService::volume_lister`].
+    ejects: u64,
     /// Last volume summary written to the log (polling is quiet when unchanged).
     last_volume_summary: Option<String>,
 }
@@ -337,6 +341,38 @@ pub enum ImagePlan {
     Read { path: PathBuf, mime: &'static str },
     /// Generate a cached JPEG from the original.
     Generate(ImageGeneration),
+}
+
+/// Thumbnails made since photos are turned upright. The older ones (`thumbs`)
+/// may lie on their side; they are only used while their drive is away.
+const THUMBS: &str = "upright";
+const OLD_THUMBS: &str = "thumbs";
+
+fn cached_image(cache_dir: &Path, kind: &str, key: &str, size: u32) -> PathBuf {
+    cache_dir
+        .join(kind)
+        .join(&key[..2])
+        .join(format!("{key}_{size}.jpg"))
+}
+
+/// All it takes to serve an image once its row has been looked up. Slow drives
+/// are only touched after the service lock has been released.
+pub struct ImageSource {
+    photo: Option<Photo>,
+    root: PathBuf,
+    online: bool,
+    rel_path: String,
+    volume_id: String,
+    cache_dir: PathBuf,
+    thumbnails: Arc<dyn Thumbnailer>,
+}
+
+/// A first picture for a tile, before the real thumbnail is ready.
+#[derive(Debug, Clone)]
+pub struct QuickThumb {
+    pub jpeg: Vec<u8>,
+    /// This already is the real thumbnail.
+    pub ready: bool,
 }
 
 fn temp_sibling(target: &Path) -> PathBuf {
@@ -399,6 +435,149 @@ pub fn run_image_generation(gen: &ImageGeneration) -> (CoreResult<Vec<u8>>, &'st
     }
 }
 
+impl ImageSource {
+    /// Videos are handed to the window in one piece; above this it can crash.
+    const MAX_INLINE_VIDEO: u64 = 200 * 1024 * 1024;
+
+    fn original_mime(ext: &str) -> &'static str {
+        match ext {
+            "png" => "image/png",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "tif" | "tiff" => "image/tiff",
+            "heic" | "heif" => "image/heic",
+            "avif" => "image/avif",
+            "mp4" | "m4v" => "video/mp4",
+            "mov" => "video/quicktime",
+            "webm" => "video/webm",
+            "avi" => "video/x-msvideo",
+            "mkv" => "video/x-matroska",
+            "wmv" => "video/x-ms-wmv",
+            "mts" | "m2ts" => "video/mp2t",
+            "3gp" | "3g2" => "video/3gpp",
+            "mpg" | "mpeg" => "video/mpeg",
+            "flv" => "video/x-flv",
+            _ => "image/jpeg",
+        }
+    }
+
+    fn key(&self, photo: &Photo) -> String {
+        AppService::thumb_key(
+            &photo.volume_id,
+            &photo.rel_path,
+            photo.size_bytes,
+            photo.mtime_ns,
+        )
+    }
+
+    /// A photo at a given tier (`thumb`, `preview` or `original`). The
+    /// decoding is left to [`run_image_generation`].
+    pub fn plan(&self, tier: &str) -> CoreResult<ImagePlan> {
+        let Some(photo) = &self.photo else {
+            return self.plan_card(THUMB_SIZE);
+        };
+        let jpeg = |path: PathBuf| ImagePlan::Read {
+            path,
+            mime: "image/jpeg",
+        };
+        let missing = || CoreError::DriveMissing(self.volume_id.clone());
+        let original = || {
+            self.online
+                .then(|| pathing::join_rel(&self.root, &self.rel_path))
+                .filter(|p| p.is_file())
+        };
+        if tier == "original" {
+            let path = original().ok_or_else(missing)?;
+            if exif::is_video_path(&path)
+                && fs::metadata(&path).is_ok_and(|m| m.len() > Self::MAX_INLINE_VIDEO)
+            {
+                return Err(CoreError::InvalidInput("video too large".to_string()));
+            }
+            return Ok(ImagePlan::Read {
+                path,
+                mime: Self::original_mime(&photo.ext),
+            });
+        }
+        let key = self.key(photo);
+        let (size, other) = if tier == "preview" {
+            (PREVIEW_SIZE, THUMB_SIZE)
+        } else {
+            (THUMB_SIZE, PREVIEW_SIZE)
+        };
+        let target = cached_image(&self.cache_dir, THUMBS, &key, size);
+        if target.is_file() {
+            return Ok(jpeg(target));
+        }
+        let fallback = Some(cached_image(&self.cache_dir, THUMBS, &key, other));
+        let fallback = fallback.filter(|p| p.is_file());
+        let Some(src) = original() else {
+            // The drive is away: show what we have.
+            return fallback
+                .or_else(|| {
+                    [size, other]
+                        .map(|s| cached_image(&self.cache_dir, OLD_THUMBS, &key, s))
+                        .into_iter()
+                        .find(|p| p.is_file())
+                })
+                .map(jpeg)
+                .ok_or_else(missing);
+        };
+        Ok(ImagePlan::Generate(ImageGeneration {
+            photo_id: Some(photo.id),
+            src,
+            target,
+            size,
+            fallback,
+            thumbnails: self.thumbnails.clone(),
+        }))
+    }
+
+    /// A photo on a card, at `size` pixels.
+    fn plan_card(&self, size: u32) -> CoreResult<ImagePlan> {
+        let rel = &self.rel_path;
+        let abs = pathing::safe_join_rel(&self.root, rel)
+            .filter(|p| exif::is_media_path(p) && !exif::is_video_path(p))
+            .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
+        let meta = fs::metadata(&abs)?;
+        if !meta.is_file() {
+            return Err(CoreError::NotFound(format!("card file {rel}")));
+        }
+        let size = size.clamp(32, 1600);
+        let key = AppService::thumb_key(&self.volume_id, rel, meta.len(), indexer::mtime_ns(&meta));
+        let target = cached_image(&self.cache_dir, "card_upright", &key, size);
+        if target.is_file() {
+            return Ok(ImagePlan::Read {
+                path: target,
+                mime: "image/jpeg",
+            });
+        }
+        Ok(ImagePlan::Generate(ImageGeneration {
+            photo_id: None,
+            src: abs,
+            target,
+            size,
+            fallback: None,
+            thumbnails: self.thumbnails.clone(),
+        }))
+    }
+
+    /// The real thumbnail when it is there, else the small picture the camera
+    /// put in the file. `None` when only the real one will do.
+    pub fn quick(&self) -> CoreResult<Option<QuickThumb>> {
+        Ok(match self.plan("thumb")? {
+            ImagePlan::Read { path, .. } => Some(QuickThumb {
+                jpeg: fs::read(path)?,
+                ready: true,
+            }),
+            ImagePlan::Generate(gen) => self
+                .thumbnails
+                .quick_jpeg(&gen.src)
+                .map(|jpeg| QuickThumb { jpeg, ready: false }),
+        })
+    }
+}
+
 impl AppService {
     pub fn new(store: Store, platform: PlatformHandles, cache_dir: PathBuf) -> Self {
         AppService {
@@ -414,6 +593,7 @@ impl AppService {
             cache_bytes_known: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             cache_pruning: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             task: Default::default(),
+            ejects: 0,
             last_volume_summary: None,
         }
     }
@@ -506,7 +686,12 @@ impl AppService {
         use std::sync::atomic::Ordering;
         let mut files: Vec<(u8, std::time::SystemTime, std::path::PathBuf, u64)> = Vec::new();
         let mut total: u64 = 0;
-        for (sub, priority) in [("card_thumbs", 0u8), ("thumbs", 1u8)] {
+        for (sub, priority) in [
+            ("card_thumbs", 0u8),
+            ("card_upright", 0u8),
+            (OLD_THUMBS, 0u8),
+            (THUMBS, 1u8),
+        ] {
             let dir = cache_dir.join(sub);
             let Ok(walk) = std::fs::read_dir(&dir) else {
                 continue;
@@ -563,6 +748,25 @@ impl AppService {
     /// (keeping worker names), mark disconnected volumes, update the roots map.
     pub fn refresh_volumes(&mut self) -> CoreResult<Vec<ConnectedVolume>> {
         let mounted = self.platform.volumes.list()?;
+        self.apply_volumes(mounted, self.ejects)
+    }
+
+    /// Asking a sleeping or busy drive about itself can take seconds, so the
+    /// shell lists the drives without holding the service, then applies them.
+    pub fn volume_lister(&self) -> (Arc<dyn VolumeProvider>, u64) {
+        (self.platform.volumes.clone(), self.ejects)
+    }
+
+    /// `ejects` as returned by [`Self::volume_lister`]: a list from before a drive was
+    /// ejected would bring it back.
+    pub fn apply_volumes(
+        &mut self,
+        mounted: Vec<MountedVolume>,
+        ejects: u64,
+    ) -> CoreResult<Vec<ConnectedVolume>> {
+        if ejects != self.ejects {
+            return self.connected_volumes();
+        }
         let now = now_utc_iso();
         self.roots.clear();
         self.card_like.clear();
@@ -595,7 +799,7 @@ impl AppService {
             self.roots.insert(m.id.clone(), m.root.clone());
             let is_configured_drive =
                 dest_id.as_deref() == Some(m.id.as_str()) || indexed_ids.contains(&m.id);
-            if m.looks_like_card && !is_configured_drive {
+            if m.looks_like_card && m.capacity_bytes <= CARD_MAX_BYTES && !is_configured_drive {
                 self.card_like.insert(m.id.clone());
             }
             online_ids.insert(m.id.clone());
@@ -713,6 +917,7 @@ impl AppService {
     /// Safely eject a card/volume via the platform, then mark it disconnected.
     pub fn eject_volume(&mut self, volume_id: &str) -> CoreResult<()> {
         self.platform.ejector.eject(volume_id)?;
+        self.ejects += 1;
         self.invalidate_card_cache();
         self.roots.remove(volume_id);
         self.card_like.remove(volume_id);
@@ -1125,7 +1330,11 @@ impl AppService {
                 .iter()
                 .filter_map(|id| albums.get(id).cloned())
                 .collect();
-            let preview_cached = self.preview_path(&p).is_file();
+            let preview_cached = self.preview_path(&p).is_file()
+                || (!online && {
+                    let key = Self::thumb_key(&p.volume_id, &p.rel_path, p.size_bytes, p.mtime_ns);
+                    cached_image(&self.cache_dir, OLD_THUMBS, &key, PREVIEW_SIZE).is_file()
+                });
             out.push(LibraryItem {
                 photo: p,
                 volume_name,
@@ -1148,7 +1357,9 @@ impl AppService {
             .store
             .get_photo(photo_id)?
             .ok_or_else(|| CoreError::NotFound(format!("foto {photo_id}")))?;
-        self.original_path(&photo)
+        self.roots
+            .get(&photo.volume_id)
+            .map(|root| pathing::join_rel(root, &photo.rel_path))
             .filter(|p| p.is_file())
             .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))
     }
@@ -1219,10 +1430,7 @@ impl AppService {
     }
 
     fn cache_file(&self, key: &str, size: u32) -> PathBuf {
-        self.cache_dir
-            .join("thumbs")
-            .join(&key[..2])
-            .join(format!("{key}_{size}.jpg"))
+        cached_image(&self.cache_dir, THUMBS, key, size)
     }
 
     pub fn thumb_path(&self, photo: &Photo) -> PathBuf {
@@ -1245,127 +1453,44 @@ impl AppService {
         self.cache_file(&key, PREVIEW_SIZE)
     }
 
-    fn original_path(&self, photo: &Photo) -> Option<PathBuf> {
-        self.roots
-            .get(&photo.volume_id)
-            .map(|root| pathing::join_rel(root, &photo.rel_path))
-    }
-
-    /// Videos are handed to the window in one piece; above this it can crash.
-    const MAX_INLINE_VIDEO: u64 = 200 * 1024 * 1024;
-
-    fn original_mime(ext: &str) -> &'static str {
-        match ext {
-            "png" => "image/png",
-            "webp" => "image/webp",
-            "gif" => "image/gif",
-            "bmp" => "image/bmp",
-            "tif" | "tiff" => "image/tiff",
-            "heic" | "heif" => "image/heic",
-            "avif" => "image/avif",
-            "mp4" | "m4v" => "video/mp4",
-            "mov" => "video/quicktime",
-            "webm" => "video/webm",
-            "avi" => "video/x-msvideo",
-            "mkv" => "video/x-matroska",
-            "wmv" => "video/x-ms-wmv",
-            "mts" | "m2ts" => "video/mp2t",
-            "3gp" | "3g2" => "video/3gpp",
-            "mpg" | "mpeg" => "video/mpeg",
-            "flv" => "video/x-flv",
-            _ => "image/jpeg",
-        }
-    }
-
-    /// Plan how to serve a photo image at a given tier. All lookups and cache
-    /// path decisions happen here (fast, under the service lock); the actual
-    /// decoding/encoding is left to [`run_image_generation`] so several images
-    /// can be generated in parallel without serializing the whole service.
-    pub fn plan_image(&self, photo_id: i64, tier: &str) -> CoreResult<ImagePlan> {
+    /// Look up a photo for [`ImageSource::plan`]; reads the database only.
+    pub fn photo_source(&self, photo_id: i64) -> CoreResult<ImageSource> {
         let photo = self
             .store
             .get_photo(photo_id)?
             .ok_or_else(|| CoreError::NotFound(format!("foto {photo_id}")))?;
-        match tier {
-            "original" => {
-                let path = self
-                    .original_path(&photo)
-                    .filter(|p| p.is_file())
-                    .ok_or_else(|| CoreError::DriveMissing(photo.volume_id.clone()))?;
-                if exif::is_video_path(&path)
-                    && fs::metadata(&path).is_ok_and(|m| m.len() > Self::MAX_INLINE_VIDEO)
-                {
-                    return Err(CoreError::InvalidInput("video too large".to_string()));
-                }
-                Ok(ImagePlan::Read {
-                    path,
-                    mime: Self::original_mime(&photo.ext),
-                })
-            }
-            "preview" => {
-                let cached = self.preview_path(&photo);
-                if cached.is_file() {
-                    return Ok(ImagePlan::Read {
-                        path: cached,
-                        mime: "image/jpeg",
-                    });
-                }
-                let src = match self.original_path(&photo).filter(|p| p.is_file()) {
-                    Some(p) => p,
-                    None => {
-                        // Offline with a cached thumbnail: show what we have.
-                        let thumb = self.thumb_path(&photo);
-                        if thumb.is_file() {
-                            return Ok(ImagePlan::Read {
-                                path: thumb,
-                                mime: "image/jpeg",
-                            });
-                        }
-                        return Err(CoreError::DriveMissing(photo.volume_id.clone()));
-                    }
-                };
-                let thumb = self.thumb_path(&photo);
-                Ok(ImagePlan::Generate(ImageGeneration {
-                    photo_id: Some(photo.id),
-                    src,
-                    target: cached,
-                    size: PREVIEW_SIZE,
-                    fallback: thumb.is_file().then_some(thumb),
-                    thumbnails: self.platform.thumbnails.clone(),
-                }))
-            }
-            _ => {
-                let cached = self.thumb_path(&photo);
-                if cached.is_file() {
-                    return Ok(ImagePlan::Read {
-                        path: cached,
-                        mime: "image/jpeg",
-                    });
-                }
-                let src = match self.original_path(&photo).filter(|p| p.is_file()) {
-                    Some(p) => p,
-                    None => {
-                        let prev = self.preview_path(&photo);
-                        if prev.is_file() {
-                            return Ok(ImagePlan::Read {
-                                path: prev,
-                                mime: "image/jpeg",
-                            });
-                        }
-                        return Err(CoreError::DriveMissing(photo.volume_id.clone()));
-                    }
-                };
-                let prev = self.preview_path(&photo);
-                Ok(ImagePlan::Generate(ImageGeneration {
-                    photo_id: Some(photo.id),
-                    src,
-                    target: cached,
-                    size: THUMB_SIZE,
-                    fallback: prev.is_file().then_some(prev),
-                    thumbnails: self.platform.thumbnails.clone(),
-                }))
-            }
-        }
+        let root = self.roots.get(&photo.volume_id).cloned();
+        Ok(ImageSource {
+            online: root.is_some(),
+            root: root.unwrap_or_default(),
+            rel_path: photo.rel_path.clone(),
+            volume_id: photo.volume_id.clone(),
+            photo: Some(photo),
+            cache_dir: self.cache_dir.clone(),
+            thumbnails: self.platform.thumbnails.clone(),
+        })
+    }
+
+    /// The same for a photo that is still on a card.
+    pub fn card_source(&self, volume_id: &str, rel_path: &str) -> CoreResult<ImageSource> {
+        let root = self
+            .roots
+            .get(volume_id)
+            .cloned()
+            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
+        Ok(ImageSource {
+            photo: None,
+            root,
+            online: true,
+            rel_path: pathing::normalize_rel(rel_path),
+            volume_id: volume_id.to_string(),
+            cache_dir: self.cache_dir.clone(),
+            thumbnails: self.platform.thumbnails.clone(),
+        })
+    }
+
+    pub fn plan_image(&self, photo_id: i64, tier: &str) -> CoreResult<ImagePlan> {
+        self.photo_source(photo_id)?.plan(tier)
     }
 
     /// Record the result of a generated photo image (called after the work
@@ -1373,6 +1498,60 @@ impl AppService {
     pub fn record_image_result(&self, photo_id: i64, state: &str, cache_bytes_written: u64) {
         let _ = self.store.set_photo_thumb_state(photo_id, state);
         self.note_cache_write(cache_bytes_written);
+    }
+
+    /// Make the thumbnails that are not there yet, newest photos first, so
+    /// scrolling does not have to wait for them. `go_on` is asked before every
+    /// photo: it may wait for other work, and stops the rest with `false`.
+    pub fn prepare_thumbs(&self, go_on: &mut dyn FnMut() -> bool) -> CoreResult<usize> {
+        let settings = self.store.get_settings()?;
+        let mut drives = settings.index_volumes;
+        drives.extend(settings.destination_volume_id);
+        drives.retain(|id| self.roots.contains_key(id));
+        let mut made = 0;
+        for p in self.store.photos_for_thumbs(&drives)? {
+            let path = Path::new(&p.rel_path);
+            if !matches!(
+                exif::category_for_ext(&exif::ext_lower(path)),
+                exif::MediaCategory::Standard | exif::MediaCategory::Raw
+            ) {
+                continue;
+            }
+            let key = Self::thumb_key(&p.volume_id, &p.rel_path, p.size_bytes, p.mtime_ns);
+            let target = self.cache_file(&key, THUMB_SIZE);
+            if target.is_file() {
+                continue;
+            }
+            // Leave room for what the user looks at.
+            if !go_on()
+                || self.cache_bytes.load(Ordering::Relaxed) > Self::CACHE_CAP_BYTES / 100 * 80
+            {
+                break;
+            }
+            let src = pathing::join_rel(&self.roots[&p.volume_id], &p.rel_path);
+            if !src.is_file() {
+                continue;
+            }
+            let (_, state, wrote) = run_image_generation(&ImageGeneration {
+                photo_id: Some(p.id),
+                src: src.clone(),
+                target,
+                size: THUMB_SIZE,
+                fallback: None,
+                thumbnails: self.platform.thumbnails.clone(),
+            });
+            if state == "ready" {
+                made += 1;
+                self.note_cache_write(wrote);
+            } else if src.is_file() {
+                // Not readable as a photo: don't try again every time.
+                let _ = self.store.set_photo_thumb_state(p.id, state);
+            }
+        }
+        if made > 0 {
+            crate::logging::info(format!("{made} thumbnails prepared"));
+        }
+        Ok(made)
     }
 
     /// Bytes + MIME type for a photo at a given tier:
@@ -1395,52 +1574,13 @@ impl AppService {
         }
     }
 
-    /// Plan a cached thumbnail for a card photo (wizard pick grid).
     pub fn plan_card_thumb(
         &self,
         volume_id: &str,
         rel_path: &str,
         size: u32,
     ) -> CoreResult<ImagePlan> {
-        let root = self
-            .roots
-            .get(volume_id)
-            .ok_or_else(|| CoreError::DriveMissing(volume_id.to_string()))?;
-        let rel = pathing::normalize_rel(rel_path);
-        let abs = pathing::safe_join_rel(root, &rel)
-            .filter(|p| exif::is_media_path(p) && !exif::is_video_path(p))
-            .ok_or_else(|| CoreError::InvalidInput("invalid path on the card".to_string()))?;
-        let meta = fs::metadata(&abs)?;
-        if !meta.is_file() {
-            return Err(CoreError::NotFound(format!("card file {rel}")));
-        }
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
-            .unwrap_or(0);
-        let size = size.clamp(32, 1600);
-        let key = Self::thumb_key(volume_id, &rel, meta.len(), mtime_ns);
-        let target = self
-            .cache_dir
-            .join("card_thumbs")
-            .join(&key[..2])
-            .join(format!("{key}_{size}.jpg"));
-        if target.is_file() {
-            return Ok(ImagePlan::Read {
-                path: target,
-                mime: "image/jpeg",
-            });
-        }
-        Ok(ImagePlan::Generate(ImageGeneration {
-            photo_id: None,
-            src: abs,
-            target,
-            size,
-            fallback: None,
-            thumbnails: self.platform.thumbnails.clone(),
-        }))
+        self.card_source(volume_id, rel_path)?.plan_card(size)
     }
 
     /// Downscaled JPEG preview of a card photo for the wizard's pick grid.
@@ -2210,6 +2350,59 @@ impl AppService {
         if let Some(err) = &out.error {
             crate::logging::warn(format!("job {job_id}: {err}"));
         }
+        if out.done > 0 {
+            if let Err(e) = self.keep_track_of_saved(job_id) {
+                crate::logging::warn(format!("job {job_id}: folder not added: {e}"));
+            }
+        }
+    }
+
+    /// Photos were saved somewhere: from now on that folder is one of the
+    /// places Kiekbuddy looks for changes, and its drive the usual one.
+    fn keep_track_of_saved(&self, job_id: &str) -> CoreResult<()> {
+        let mut settings = self.store.get_settings()?;
+        let before = settings.clone();
+        for item in self.store.job_items(job_id)? {
+            let (Some(volume), Some(rel)) = (item.dest_volume_id, item.dest_path) else {
+                continue;
+            };
+            if item.state != ItemState::Done {
+                continue;
+            }
+            let Some((dir, _)) = rel.rsplit_once('/') else {
+                continue;
+            };
+            // Folders by date share one folder; a folder the user picked is
+            // tracked by itself, not everything around it.
+            let dir = match dir.split_once('/') {
+                Some((top, _)) if top == pathing::PHOTO_DIR => top,
+                _ => dir,
+            };
+            settings.destination_volume_id.get_or_insert(volume.clone());
+            let known = settings.index_volumes.contains(&volume);
+            let roots = settings
+                .index_roots_by_volume
+                .entry(volume.clone())
+                .or_default();
+            if known && roots.is_empty() {
+                continue; // the whole drive
+            }
+            let key = pathing::rel_path_key(dir);
+            let covered = roots.iter().any(|r| {
+                let r = pathing::rel_path_key(r);
+                key == r || key.starts_with(&format!("{r}/"))
+            });
+            if !covered {
+                roots.push(dir.to_string());
+            }
+            if !known {
+                settings.index_volumes.push(volume);
+            }
+        }
+        if settings != before {
+            self.store.save_settings(&settings)?;
+        }
+        Ok(())
     }
 
     /// Run or resume an ingest job (in-process; tests and core callers).

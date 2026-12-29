@@ -80,18 +80,16 @@ first use.
 A 2,000-photo holiday import stays responsive because:
 - **Index scans and ingest/undo jobs run on their own SQLite WAL connection
   and never hold the service lock**, so browsing, thumbnails, previews and
-  drive polling stay usable while a large card/HDD is indexed or while 2,000
-  photos are being copied (with per-item writes to the journal and photo index).
-  The index scan commits in short batches (≤100 files / 200 ms) so it never
-  holds SQLite's write lock for the whole scan; a card inserted while counting
-  is still detected and persisted. Large libraries (e.g. a 5 TB drive with
-  13,000+ images) are indexed **gently**: a short 8 ms pause after each
-  new/updated photo lets clicks, thumbnails and other disk reads get a turn
-  (override with `KIEKBUDDY_SCAN_YIELD_MS=0` or another value), progress events
-  are throttled to ~4/s, and the 2-second drive poll no longer rebuilds the
-  whole library overview unless the set of drives/cards actually changed. Ingest progress now polls a lightweight
-  `job_progress` count query instead of loading every job item every 600 ms.
-  The size+mtime fast path skips unchanged files on later scans (DB ~1 KB/photo).
+  drive polling stay usable meanwhile. Files are read without a database lock
+  and written in short batches, and listing drives happens outside the lock too.
+- **Counting makes way for people**: a background scan waits while pictures are
+  being loaded or the save window is open, instead of pausing after every photo.
+- **Changes made outside Kiekbuddy are noticed**: own drives are looked at again
+  at start, when they are connected, when the window gets the focus and every ten
+  minutes. Unchanged files (same size and time) are neither read nor written.
+- **Thumbnails are ready before you scroll**: missing ones are made in the
+  background when nothing else is going on; until then a tile shows the small
+  picture the camera stored in the file.
 - **Image decoding is lazy and bounded**: the webview only asks for tiles near
   the viewport (`IntersectionObserver`), JPEGs use scaled-IDCT decoding, RAW
   files use their embedded JPEG preview, thumbnails and viewer previews have

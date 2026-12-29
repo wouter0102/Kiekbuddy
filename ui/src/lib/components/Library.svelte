@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, onMount, onDestroy } from 'svelte';
+  import { tick, onMount, onDestroy, untrack } from 'svelte';
   import type { Backend, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
@@ -12,6 +12,7 @@
     backend,
     overview,
     dataVersion = 0,
+    startVolume = null,
     onOpenViewer,
     onOpenWizard,
     onDeletePhotos,
@@ -20,6 +21,8 @@
     backend: Backend;
     overview: LibraryOverview | null;
     dataVersion?: number;
+    /** Open with only the photos on this drive. */
+    startVolume?: string | null;
     onOpenViewer: (photoId: number, filter: PhotoFilter, contextLabel: string) => void;
     /** `null` = let the wizard ask which connected drive/card to use. */
     onOpenWizard: (volumeId: string | null) => void;
@@ -33,7 +36,7 @@
   let month = $state<number | null>(null);
   let day = $state<number | null>(null);
   let unknownDate = $state(false);
-  let volumeId = $state<string | null>(null);
+  let volumeId = $state<string | null>(untrack(() => startVolume));
   // Raw state: large libraries (tens of thousands of items) don't need deep
   // per-object reactivity; we replace the array on every page/filter change.
   let items = $state.raw<LibraryItem[]>([]);
@@ -302,22 +305,29 @@
   // typing). Further pages load automatically as the user scrolls.
   $effect(() => {
     const f = buildFilter();
+    const filterKey = JSON.stringify(f);
     const key = JSON.stringify([f, dataVersion]);
     if (key === lastFilterKey) return;
+    // Same photos, but something was added or removed: keep the user's place.
+    const update = lastFilterKey.startsWith(`[${filterKey},`) && untrack(() => items.length > 0);
+    const count = update ? untrack(() => items.length) : 0;
     lastFilterKey = key;
-    filterSeq++;
     const token = ++reqToken;
-    loading = true;
+    if (!update) {
+      filterSeq++;
+      loading = true;
+      hasMore = false;
+    }
     loadingMore = false;
-    hasMore = false;
     loadError = null;
+    const limit = Math.max(PAGE, count);
     const t = setTimeout(() => {
       backend
-        .library({ ...f, limit: PAGE, offset: 0 })
+        .library({ ...f, limit, offset: 0 })
         .then((res) => {
           if (token !== reqToken) return;
           items = res;
-          hasMore = res.length >= PAGE;
+          hasMore = res.length >= limit;
           loading = false;
         })
         .catch((e) => {
@@ -505,13 +515,13 @@
   {/if}
 
   {#if browseFolders}
-    <FolderBrowser {backend} {overview} onOpenViewer={onOpenViewer} onBack={exitFolders} />
+    <FolderBrowser {backend} {overview} {dataVersion} onOpenViewer={onOpenViewer} onBack={exitFolders} />
   {:else}
   <section bind:this={gridEl} class="stack" aria-label={t('library.sectionAria')}>
     <div class="row between wrap">
       <div class="row" style="align-items: baseline">
         <h1 style="margin: 0">{t('library.title')}</h1>
-        {#if !loading && !loadError}<span class="muted">{photoCount(items.length)}{hasMore ? '+' : ''}</span>{/if}
+        {#if !loading && !loadError}<span class="muted">{activeFilterCount === 0 && overview ? photoCount(overview.total_photos) : `${photoCount(items.length)}${hasMore ? '+' : ''}`}</span>{/if}
       </div>
       {#if activeFilterCount > 0}
         <button class="btn btn-ghost btn-sm" onclick={clearFilters}>{t('library.clear', { n: activeFilterCount })}</button>

@@ -5,7 +5,7 @@
   import CardThumb from './CardThumb.svelte';
   import CheckProgress from './CheckProgress.svelte';
   import PhotoThumb from './PhotoThumb.svelte';
-  import { photoCount, formatDate, formatGB, volumeDisplayName } from '../format';
+  import { isPhotoSource, photoCount, formatDate, formatGB, volumeDisplayName } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
   import { t, localizeError } from '../i18n.svelte';
   import { enterDialog, trapTabKey } from '../a11y';
@@ -92,10 +92,7 @@
   }
   $effect(() => {
     if (step !== 'insert') return;
-    const own = new Set([settings?.destination_volume_id, ...(settings?.index_volumes ?? [])]);
-    const found =
-      cards[0] ??
-      volumes.find((v) => v.online && v.volume.is_removable && !before.has(v.volume.id) && !own.has(v.volume.id));
+    const found = cards[0] ?? volumes.find((v) => !before.has(v.volume.id) && isPhotoSource(v, settings));
     if (found) untrack(() => void load(found.volume.id));
   });
   $effect(() => {

@@ -630,7 +630,9 @@ export function createMockBackend(): Backend {
       const by_year: Record<string, number> = {};
       for (const p of list) if (p.photo.taken_year != null) by_year[String(p.photo.taken_year)] = (by_year[String(p.photo.taken_year)] ?? 0) + 1;
       addEvent('index_done', null, { volume_id, photos: list.length });
-      const stats: ScanStats = { photos_seen: list.length, photos_unchanged: 0, photos_inserted_or_updated: list.length, missing_marked: 0, unknown_date: list.filter((p) => p.photo.taken_year == null).length, with_gps: list.filter((p) => p.photo.gps_lat != null).length, by_year, errors: [], skipped_locked_dirs: 0 };
+      // `?new-photos`: something was copied outside the app each time it looks.
+      const photos_new = options.has('new-photos') && volume_id === settings.index_volumes[0] ? 12 : 0;
+      const stats: ScanStats = { photos_seen: list.length, photos_new, photos_unchanged: list.length - photos_new, photos_inserted_or_updated: list.length, missing_marked: 0, unknown_date: list.filter((p) => p.photo.taken_year == null).length, with_gps: list.filter((p) => p.photo.gps_lat != null).length, by_year, errors: [], skipped_locked_dirs: 0 };
       return stats;
     },
     async cleanup_scan(volume_id) {
@@ -908,6 +910,7 @@ export function createMockBackend(): Backend {
       if (d) { d.volume_id = volume_id; d.physical_label = physical_label; }
     },
     async photo_image(photo_id, tier) {
+      if (options.has('slow')) await new Promise((r) => setTimeout(r, 700));
       const item = photos.find((p) => p.photo.id === photo_id);
       if (!item) throw new ApiError('photo not found', 'not_found');
       // Videos: only the original is a real (tiny) MP4; thumbnails stay placeholders.
@@ -926,8 +929,15 @@ export function createMockBackend(): Backend {
       return cardData.get(`${volume_id}|${rel_path}`) ?? placeholderPhoto({ label: rel_path.split('/').pop() ?? 'foto' });
     },
     async card_thumb(volume_id, rel_path) {
+      if (options.has('slow')) await new Promise((r) => setTimeout(r, 700));
       return cardData.get(`${volume_id}|${rel_path}`) ?? placeholderPhoto({ label: rel_path.split('/').pop() ?? 'foto', w: 640, h: 480 });
     },
+    async quick_thumb() {
+      // `?slow`: drives that take their time, to see what that looks like.
+      if (options.has('slow')) await new Promise((r) => setTimeout(r, 150));
+      return null;
+    },
+    async prepare_thumbs() {},
     async ask_question(text, context = null) {
       const clean = text.trim();
       if (!clean) throw new ApiError('question is empty', 'invalid_input');

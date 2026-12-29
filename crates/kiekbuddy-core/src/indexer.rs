@@ -41,7 +41,10 @@ const SKIP_ON_SYSTEM_VOLUME: &[&str] = &[
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ScanStats {
     pub photos_seen: usize,
-    /// Files whose size + mtime were unchanged: only `last_seen_at` was touched.
+    /// Not in the index before, or gone and now back.
+    #[serde(default)]
+    pub photos_new: usize,
+    /// Files whose size + mtime were unchanged: nothing is read or written.
     #[serde(default)]
     pub photos_unchanged: usize,
     pub photos_inserted_or_updated: usize,
@@ -151,27 +154,22 @@ pub fn scan_volume_in_roots(
             .filter(|p| p.is_dir())
             .collect()
     };
-    if starts.is_empty() {
+    // Chosen folders that were all removed: their photos are gone too. An empty
+    // drive is more likely not mounted properly.
+    if starts.is_empty() && std::fs::read_dir(root)?.next().is_none() {
         return Err(CoreError::NotFound(
             "none of the selected folders exist (yet) on this drive".to_string(),
         ));
     }
 
     let mut stats = ScanStats::default();
-    // Existing rows for this volume: unchanged files (same size + mtime) only
-    // get their `last_seen_at` touched, skipping EXIF parsing and hashing.
+    // Unchanged files (same size + mtime) are neither read nor written, so
+    // looking again is cheap enough to do often.
     let existing = store.photos_by_volume(volume_id)?;
     // Files are read without holding SQLite's single write lock; results are
     // written in short bursts, so noticing a card or saving photos never waits.
-    // Large drives (e.g. 5 TB photo archives) can take hours to index. Pause
-    // briefly after every new/updated photo so the UI's thumbnails, clicks and
-    // other disk reads get a turn instead of the scan saturating the drive.
-    // Override with KIEKBUDDY_SCAN_YIELD_MS (0 disables the pause).
-    let scan_yield_ms: u64 = std::env::var("KIEKBUDDY_SCAN_YIELD_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(8)
-        .min(200);
+    // Whether other work needs the drive is up to the caller: it can wait in `progress`.
+    let mut seen: std::collections::HashSet<i64> = Default::default();
     let mut pending: Vec<Found> = Vec::new();
     let mut last_write = Instant::now();
     let result: CoreResult<()> = (|| {
@@ -221,10 +219,14 @@ pub fn scan_volume_in_roots(
                 let size_bytes = meta.len();
                 let mtime = mtime_ns(&meta);
                 let rel_key = pathing::rel_path_key(&rel);
-                if let Some(old) = existing.get(&rel_key) {
+                let known = existing.get(&rel_key);
+                if let Some(old) = known {
                     if old.size_bytes == size_bytes && old.mtime_ns == mtime {
-                        // Unchanged since the last scan: no file reads at all.
-                        pending.push(Found::Unchanged(old.id));
+                        seen.insert(old.id);
+                        if old.missing {
+                            pending.push(Found::Back(old.id));
+                            stats.photos_new += 1;
+                        }
                         stats.photos_seen += 1;
                         stats.photos_unchanged += 1;
                         if old.taken_local.is_none() {
@@ -264,8 +266,12 @@ pub fn scan_volume_in_roots(
                     partial,
                     gps,
                 });
-                if scan_yield_ms > 0 {
-                    std::thread::sleep(Duration::from_millis(scan_yield_ms));
+                match known {
+                    Some(old) => {
+                        seen.insert(old.id);
+                        stats.photos_new += old.missing as usize;
+                    }
+                    None => stats.photos_new += 1,
                 }
                 stats.photos_seen += 1;
                 if md.taken_local.is_none() {
@@ -286,8 +292,7 @@ pub fn scan_volume_in_roots(
         Ok(()) => {
             stats.photos_inserted_or_updated = stats.photos_seen;
             if stats.errors.is_empty() && stats.skipped_locked_dirs == 0 {
-                stats.missing_marked =
-                    store.mark_missing_before_in_roots(volume_id, &scan_started, rel_roots)?;
+                stats.missing_marked = mark_missing(store, root, rel_roots, &existing, &seen)?;
             } else {
                 // An incomplete scan (permission errors, unreadable folders) must
                 // never mark photos as missing: they are probably still there.
@@ -304,9 +309,45 @@ pub fn scan_volume_in_roots(
     }
 }
 
+/// Mark photos that were in the scanned folders and are not there any more.
+/// Photos saved while the scan was running are not in `existing`, so they are
+/// left alone, and every file is looked for once more before it counts as gone.
+fn mark_missing(
+    store: &Store,
+    root: &Path,
+    rel_roots: &[String],
+    existing: &std::collections::HashMap<String, crate::db::ExistingPhoto>,
+    seen: &std::collections::HashSet<i64>,
+) -> CoreResult<usize> {
+    let roots: Vec<String> = rel_roots
+        .iter()
+        .map(|r| pathing::rel_path_key(r))
+        .filter(|r| !r.is_empty())
+        .map(|r| format!("{r}/"))
+        .collect();
+    let gone: Vec<i64> = existing
+        .iter()
+        .filter(|(key, p)| {
+            !p.missing
+                && !seen.contains(&p.id)
+                && (roots.is_empty() || roots.iter().any(|r| key.starts_with(r)))
+                && !matches!(pathing::join_rel(root, &p.rel_path).try_exists(), Ok(true))
+        })
+        .map(|(_, p)| p.id)
+        .collect();
+    // The drive was pulled out while looking: nothing is known about its photos.
+    if !gone.is_empty() && !std::fs::read_dir(root).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(CoreError::NotFound(
+            "the drive was removed during the check".to_string(),
+        ));
+    }
+    store.mark_missing(&gone)
+}
+
 /// A file met during a scan, waiting to be written to the index.
 enum Found {
-    Unchanged(i64),
+    /// Was gone, and is there again.
+    Back(i64),
     Read {
         rel: String,
         filename: String,
@@ -336,7 +377,7 @@ fn write_found(
     )?;
     for item in found.drain(..) {
         match item {
-            Found::Unchanged(id) => store.touch_photo_seen(id, scan_started)?,
+            Found::Back(id) => store.touch_photo_seen(id, scan_started)?,
             Found::Read {
                 rel,
                 filename,
@@ -558,7 +599,7 @@ mod tests {
             &["bestaat niet".to_string()],
             &mut |_, _| {},
         );
-        assert!(unknown_folder.is_err());
+        assert_eq!(unknown_folder.unwrap().photos_seen, 0);
     }
 
     #[test]

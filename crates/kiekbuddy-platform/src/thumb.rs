@@ -42,13 +42,31 @@ impl Thumbnailer for ImageThumbnailer {
                 ) {
                     if let Ok(bytes) = std::fs::read(src) {
                         if let Ok(decoded) = decode_jpeg_scaled(&bytes, max_px) {
-                            return encode_rgb_thumbnail(decoded, max_px);
+                            let turn = kiekbuddy_core::exif::orientation_from_bytes(&bytes);
+                            return encode_rgb_thumbnail(decoded, max_px, turn);
                         }
                     }
                 }
                 thumbnail_from_image_crate(src, max_px)
             }
         }
+    }
+
+    fn quick_jpeg(&self, src: &Path) -> Option<Vec<u8>> {
+        let small = kiekbuddy_core::exif::embedded_thumb(src)?;
+        let mut img = image::load_from_memory_with_format(&small.jpeg, ImageFormat::Jpeg).ok()?;
+        // Cameras add black bars to fit a 3:2 photo in a 4:3 picture.
+        if let Some((pw, ph)) = small.photo_size {
+            let (w, h) = (img.width(), img.height());
+            let fit_h = (w as u64 * ph as u64 / pw as u64) as u32;
+            let fit_w = (h as u64 * pw as u64 / ph as u64) as u32;
+            if fit_h > 0 && fit_h + 2 < h {
+                img = img.crop_imm(0, (h - fit_h).div_ceil(2), w, fit_h);
+            } else if fit_w > 0 && fit_w + 2 < w {
+                img = img.crop_imm((w - fit_w).div_ceil(2), 0, fit_w, h);
+            }
+        }
+        encode_rgb_final(&upright(img.to_rgb8(), small.orientation)).ok()
     }
 }
 
@@ -59,20 +77,45 @@ fn thumbnail_from_image_crate(src: &Path, max_px: u32) -> CoreResult<Vec<u8>> {
         .map_err(|e| CoreError::Other(format!("formaat onbekend: {e}")))?
         .decode()
         .map_err(|e| CoreError::Other(format!("decoderen mislukt: {e}")))?;
-    encode_thumbnail(&img, max_px)
+    let small = resize_to_fit(&img, max_px);
+    let turn = std::fs::File::open(src)
+        .ok()
+        .and_then(|f| {
+            use std::io::Read;
+            let mut head = Vec::new();
+            f.take(1024 * 1024).read_to_end(&mut head).ok()?;
+            Some(kiekbuddy_core::exif::orientation_from_bytes(&head))
+        })
+        .unwrap_or(1);
+    encode_rgb_final(&upright(small, turn))
+}
+
+/// Turn a picture the way the camera was held (EXIF orientation 1-8). The
+/// JPEGs made here carry no EXIF, so the window cannot do this itself.
+fn upright(rgb: RgbImage, orientation: u8) -> RgbImage {
+    match image::metadata::Orientation::from_exif(orientation) {
+        None | Some(image::metadata::Orientation::NoTransforms) => rgb,
+        Some(turn) => {
+            let mut img = DynamicImage::ImageRgb8(rgb);
+            img.apply_orientation(turn);
+            img.into_rgb8()
+        }
+    }
 }
 
 /// Resize `img` to fit within `max_px` (longest side) and encode as JPEG.
 pub fn encode_thumbnail(img: &DynamicImage, max_px: u32) -> CoreResult<Vec<u8>> {
+    encode_rgb_final(&resize_to_fit(img, max_px))
+}
+
+fn resize_to_fit(img: &DynamicImage, max_px: u32) -> RgbImage {
     let (w, h) = (img.width(), img.height());
     let (tw, th) = fit_dimensions(w, h, max_px);
-    let resized = if tw == w && th == h {
-        img.clone()
+    if tw == w && th == h {
+        img.to_rgb8()
     } else {
-        img.resize(tw, th, FilterType::Triangle)
-    };
-    let rgb = DynamicImage::ImageRgb8(resized.to_rgb8());
-    encode_rgb_final(&rgb.to_rgb8())
+        img.resize(tw, th, FilterType::Triangle).to_rgb8()
+    }
 }
 
 /// A decoded JPEG plus the original (coded) dimensions. Reduced-IDCT output
@@ -84,7 +127,7 @@ struct DecodedJpeg {
     orig_height: u32,
 }
 
-fn encode_rgb_thumbnail(decoded: DecodedJpeg, max_px: u32) -> CoreResult<Vec<u8>> {
+fn encode_rgb_thumbnail(decoded: DecodedJpeg, max_px: u32, orientation: u8) -> CoreResult<Vec<u8>> {
     let (w, h) = decoded.image.dimensions();
     let (tw, th) = fit_dimensions(decoded.orig_width, decoded.orig_height, max_px);
     let resized = if tw == w && th == h {
@@ -92,7 +135,7 @@ fn encode_rgb_thumbnail(decoded: DecodedJpeg, max_px: u32) -> CoreResult<Vec<u8>
     } else {
         image::imageops::resize(&decoded.image, tw, th, FilterType::Triangle)
     };
-    encode_rgb_final(&resized)
+    encode_rgb_final(&upright(resized, orientation))
 }
 
 fn encode_rgb_final(rgb: &RgbImage) -> CoreResult<Vec<u8>> {
@@ -123,7 +166,8 @@ pub fn fit_dimensions(w: u32, h: u32, max_px: u32) -> (u32, u32) {
 /// Decode image bytes and encode a thumbnail (used for the dev fixture generator).
 pub fn thumbnail_from_bytes(bytes: &[u8], max_px: u32) -> CoreResult<Vec<u8>> {
     if let Ok(decoded) = decode_jpeg_scaled(bytes, max_px) {
-        return encode_rgb_thumbnail(decoded, max_px);
+        let turn = kiekbuddy_core::exif::orientation_from_bytes(bytes);
+        return encode_rgb_thumbnail(decoded, max_px, turn);
     }
     let img = image::load_from_memory(bytes)?;
     encode_thumbnail(&img, max_px)
@@ -233,8 +277,45 @@ struct JpegCandidate {
     height: u32,
 }
 
+/// Raw files are 25-50 MB, and usually have a preview near the front.
+const RAW_HEAD: u64 = 4 * 1024 * 1024;
+
 fn thumbnail_from_raw(src: &Path, max_px: u32) -> CoreResult<Vec<u8>> {
-    let bytes = std::fs::read(src)?;
+    use std::io::Read;
+    let mut file = std::fs::File::open(src)?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(RAW_HEAD).read_to_end(&mut bytes)?;
+    let turn = kiekbuddy_core::exif::orientation_from_bytes(&bytes);
+    let big_enough = |c: &JpegCandidate| c.width.max(c.height) >= max_px;
+    let mut candidates = find_jpeg_previews(&bytes);
+    let mut last_err = None;
+    let mut decode = |bytes: &[u8], c: &JpegCandidate| {
+        let slice = &bytes[c.start..c.end];
+        match decode_jpeg_scaled(slice, max_px) {
+            Ok(decoded) => {
+                // The preview has its own orientation only when the file has none.
+                let turn = if turn == 1 {
+                    kiekbuddy_core::exif::orientation_from_bytes(slice)
+                } else {
+                    turn
+                };
+                Some(encode_rgb_thumbnail(decoded, max_px, turn))
+            }
+            Err(e) => {
+                last_err = Some(e);
+                None
+            }
+        }
+    };
+    // The smallest one that is large enough is the quickest to decode.
+    candidates.sort_by_key(|c| c.width.saturating_mul(c.height));
+    for c in candidates.iter().filter(|c| big_enough(c)) {
+        if let Some(done) = decode(&bytes, c) {
+            return done;
+        }
+    }
+    // Otherwise look in the whole file and take the largest that works.
+    file.read_to_end(&mut bytes)?;
     let mut candidates = find_jpeg_previews(&bytes);
     if candidates.is_empty() {
         return Err(CoreError::Other(format!(
@@ -242,15 +323,10 @@ fn thumbnail_from_raw(src: &Path, max_px: u32) -> CoreResult<Vec<u8>> {
             kiekbuddy_core::exif::ext_lower(src).to_ascii_uppercase()
         )));
     }
-    // Prefer the largest preview (usually the full-size camera JPEG); if it
-    // cannot be decoded, try the next one (some files carry a smaller one).
     candidates.sort_by_key(|c| std::cmp::Reverse(c.width.saturating_mul(c.height)));
-    let mut last_err = None;
-    for c in candidates {
-        let slice = &bytes[c.start..c.end];
-        match decode_jpeg_scaled(slice, max_px) {
-            Ok(decoded) => return encode_rgb_thumbnail(decoded, max_px),
-            Err(e) => last_err = Some(e),
+    for c in &candidates {
+        if let Some(done) = decode(&bytes, c) {
+            return done;
         }
     }
     Err(last_err.unwrap_or_else(|| CoreError::Other("no decodable embedded preview".into())))
@@ -423,6 +499,49 @@ mod tests {
         let bad = dir.path().join("kapot.jpg");
         std::fs::write(&bad, b"geen afbeelding").unwrap();
         assert!(ImageThumbnailer.thumbnail_jpeg(&bad, 320).is_err());
+    }
+
+    #[test]
+    fn photos_taken_upright_are_shown_upright() {
+        // Red sky on the left as the sensor saw it: held upright, it is on top.
+        let photo = image::RgbImage::from_fn(1200, 800, |x, _| {
+            image::Rgb(if x < 600 {
+                [220, 20, 20]
+            } else {
+                [20, 20, 220]
+            })
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("staand.jpg");
+        std::fs::write(&p, kiekbuddy_core::testutil::camera_jpeg(&photo, 6)).unwrap();
+        let quick = ImageThumbnailer.quick_jpeg(&p).expect("camera thumbnail");
+        for (what, bytes) in [
+            ("thumb", ImageThumbnailer.thumbnail_jpeg(&p, 320).unwrap()),
+            ("quick", quick),
+        ] {
+            let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            let (w, h) = img.dimensions();
+            assert!(h > w, "{what}: {w}x{h}");
+            assert!(
+                (w as f32 / h as f32 - 2.0 / 3.0).abs() < 0.03,
+                "{what}: no black bars, {w}x{h}"
+            );
+            for x in [2, w / 2, w - 3] {
+                let (top, bottom) = (img.get_pixel(x, h / 5).0, img.get_pixel(x, h * 4 / 5).0);
+                assert!(top[0] > 150 && top[2] < 90, "{what}: top {top:?}");
+                assert!(
+                    bottom[2] > 150 && bottom[0] < 90,
+                    "{what}: bottom {bottom:?}"
+                );
+            }
+        }
+        let plain = dir.path().join("plain.jpg");
+        std::fs::write(
+            &plain,
+            kiekbuddy_core::testutil::solid_jpeg([1, 2, 3], 64, 48),
+        )
+        .unwrap();
+        assert!(ImageThumbnailer.quick_jpeg(&plain).is_none());
     }
 
     #[test]

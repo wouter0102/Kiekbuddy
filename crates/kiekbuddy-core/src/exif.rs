@@ -265,6 +265,50 @@ fn metadata_from_exif(exif: &exif::Exif) -> PhotoMetadata {
     }
 }
 
+/// How the camera was held (EXIF 1-8; 1 = upright).
+fn orientation(exif: &exif::Exif) -> u8 {
+    exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .filter(|v| (1..=8).contains(v))
+        .unwrap_or(1) as u8
+}
+
+pub fn orientation_from_bytes(bytes: &[u8]) -> u8 {
+    exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut std::io::Cursor::new(bytes))
+        .or_else(|e| e.distill_partial_result(|_| {}))
+        .map(|e| orientation(&e))
+        .unwrap_or(1)
+}
+
+/// The small picture (usually 160x120) most cameras store next to the date.
+pub struct EmbeddedThumb {
+    pub jpeg: Vec<u8>,
+    pub orientation: u8,
+    /// Size of the photo itself, before turning it upright.
+    pub photo_size: Option<(u32, u32)>,
+}
+
+/// Only reads the front of the file, so it is many times faster than the photo.
+pub fn embedded_thumb(path: &Path) -> Option<EmbeddedThumb> {
+    let exif = read_exif(path)?;
+    let uint = |tag, ifd| {
+        exif.get_field(tag, ifd)
+            .and_then(|f| f.value.get_uint(0))
+            .filter(|v| *v > 0)
+    };
+    let at = uint(exif::Tag::JPEGInterchangeFormat, exif::In::THUMBNAIL)? as usize;
+    let len = uint(exif::Tag::JPEGInterchangeFormatLength, exif::In::THUMBNAIL)? as usize;
+    let jpeg = exif.buf().get(at..at.checked_add(len)?)?.to_vec();
+    Some(EmbeddedThumb {
+        jpeg,
+        orientation: orientation(&exif),
+        photo_size: uint(exif::Tag::PixelXDimension, exif::In::PRIMARY)
+            .zip(uint(exif::Tag::PixelYDimension, exif::In::PRIMARY)),
+    })
+}
+
 /// Read both capture date and GPS location from a photo in one EXIF pass.
 /// Never falls back to filesystem timestamps or guesses.
 pub fn read_metadata<P: AsRef<Path>>(path: P) -> PhotoMetadata {

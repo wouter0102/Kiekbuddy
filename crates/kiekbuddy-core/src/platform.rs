@@ -72,6 +72,10 @@ pub trait Trash: Send + Sync {
 /// Produces a JPEG thumbnail of at most `max_px` on the longest side.
 pub trait Thumbnailer: Send + Sync {
     fn thumbnail_jpeg(&self, src: &Path, max_px: u32) -> CoreResult<Vec<u8>>;
+    /// A rough, small picture that is available almost at once, if there is one.
+    fn quick_jpeg(&self, _src: &Path) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Clock abstraction (slideshow timing, tests).

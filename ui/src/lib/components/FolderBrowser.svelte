@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { Backend, FolderDrive, FolderListing, LibraryItem, LibraryOverview, PhotoFilter } from '../types';
   import PhotoTile from './PhotoTile.svelte';
   import { formatMonth, photoCount } from '../format';
@@ -13,11 +13,13 @@
   let {
     backend,
     overview = null,
+    dataVersion = 0,
     onOpenViewer,
     onBack,
   }: {
     backend: Backend;
     overview?: LibraryOverview | null;
+    dataVersion?: number;
     onOpenViewer: (photoId: number, filter: PhotoFilter, contextLabel: string) => void;
     onBack: () => void;
   } = $props();
@@ -127,6 +129,32 @@
       if (token !== reqToken) return;
       error = errorMessage(e);
       loading = false;
+    }
+  }
+
+  // Photos were added or removed: show that without losing the user's place.
+  let shownVersion = untrack(() => dataVersion);
+  $effect(() => {
+    if (dataVersion === shownVersion) return;
+    shownVersion = dataVersion;
+    untrack(() => void update());
+  });
+  async function update() {
+    const [vol, rel, token] = [volumeId, path, reqToken];
+    const limit = Math.max(PAGE, items.length);
+    try {
+      drives = await backend.folder_drives();
+      if (!vol || loading) return;
+      const [list, photos] = await Promise.all([
+        backend.folder_listing(vol, rel ? rel : null),
+        backend.library({ ...folderFilter(vol, rel), limit, offset: 0 }),
+      ]);
+      if (token !== reqToken) return;
+      listing = list;
+      items = photos;
+      hasMore = photos.length >= limit;
+    } catch {
+      /* what is on the screen stays */
     }
   }
 

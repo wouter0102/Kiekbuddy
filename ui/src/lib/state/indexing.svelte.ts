@@ -24,6 +24,8 @@ export interface ScanSummary {
   failed: number;
   /** Something was added, changed or gone. */
   changed?: boolean;
+  /** Photos that appeared or disappeared, per drive. */
+  news?: { name: string; added: number; gone: number }[];
 }
 
 /** App-wide indexing status so progress survives route changes (home ↔ settings). */
@@ -32,7 +34,9 @@ export const indexing = $state<{
   running: boolean;
   summary: ScanSummary | null;
   dismissed: boolean;
-}>({ items: [], running: false, summary: null, dismissed: false });
+  /** A quick look for changes: only shown when it takes a while. */
+  quiet: boolean;
+}>({ items: [], running: false, summary: null, dismissed: false, quiet: false });
 
 export function updateScanProgress(volumeId: string, photosSeen: number): void {
   const idx = indexing.items.findIndex((x) => x.id === volumeId);
@@ -77,6 +81,7 @@ export async function startIndexing(
   backend: Backend,
   targets: ScanTarget[],
   onFinished?: () => Promise<void> | void,
+  quiet = false,
 ): Promise<ScanSummary> {
   if (indexing.running) {
     return indexing.summary ?? { total: 0, scanned: 0, failed: 0 };
@@ -84,11 +89,14 @@ export async function startIndexing(
   indexing.dismissed = false;
   indexing.summary = null;
   indexing.running = true;
+  indexing.quiet = quiet;
+  const longer = setTimeout(() => (indexing.quiet = false), 5000);
   indexing.items = targets.map((t) => ({ ...t, status: 'waiting', seen: 0, count: 0, error: '' }));
   let total = 0;
   let scanned = 0;
   let failed = 0;
   let changed = false;
+  const news: ScanSummary['news'] = [];
   for (let i = 0; i < indexing.items.length; i++) {
     const base = indexing.items[i];
     indexing.items[i] = { ...base, status: 'counting', seen: 0, count: 0, error: '' };
@@ -96,6 +104,9 @@ export async function startIndexing(
       const stats = await backend.scan_volume(base.id);
       indexing.items[i] = { ...base, status: 'counted', seen: 0, count: stats.photos_seen, error: '' };
       total += stats.photos_seen;
+      if (stats.photos_new > 0 || stats.missing_marked > 0) {
+        news.push({ name: base.name, added: stats.photos_new, gone: stats.missing_marked });
+      }
       changed ||= stats.photos_seen > stats.photos_unchanged || stats.missing_marked > 0;
       scanned++;
     } catch (e) {
@@ -103,7 +114,8 @@ export async function startIndexing(
       failed++;
     }
   }
-  indexing.summary = { total, scanned, failed, changed };
+  clearTimeout(longer);
+  indexing.summary = { total, scanned, failed, changed, news };
   indexing.running = false;
   try {
     await onFinished?.();

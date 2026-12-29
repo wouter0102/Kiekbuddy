@@ -110,6 +110,9 @@
       <span class="spinner"></span>
       <h2>{t('add.looking')}</h2>
       <p>{counting && counting.seen > 0 ? photoCount(counting.seen) : ''}</p>
+      {#if counting && counting.seen > 0}
+        <button type="button" class="btn btn-secondary btn-lg" onclick={onDone}>{t('add.lookNow')}</button>
+      {/if}
     </div>
   {:else}
     <div class="empty" role="status">

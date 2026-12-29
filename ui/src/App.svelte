@@ -18,7 +18,7 @@
   import { clearImageCache } from './lib/state/images';
   import { t, setLocale } from './lib/i18n.svelte';
   import { indexing, startIndexing, updateScanProgress, dismissIndexing, activeScanText, scanSummaryText } from './lib/state/indexing.svelte';
-  import { volumeDisplayName } from './lib/format';
+  import { isPhotoSource, photoCount, volumeDisplayName } from './lib/format';
 
   type Route = 'start' | 'home' | 'drives' | 'help' | 'settings' | 'cleanup' | 'add';
 
@@ -200,50 +200,104 @@
     }
   }
 
-  /** Cards, and other removable drives that are not one of the user's own. */
   function photoSources(vols: ConnectedVolume[]): Set<string> {
-    const own = new Set([settings?.destination_volume_id, ...(settings?.index_volumes ?? [])]);
-    return new Set(
-      vols
-        .filter((v) => v.online && (v.looks_like_card || (v.volume.is_removable && !own.has(v.volume.id))))
-        .map((v) => v.volume.id),
-    );
+    return new Set(vols.filter((v) => isPhotoSource(v, settings)).map((v) => v.volume.id));
   }
 
   let settingsStart = $state<'general' | 'locations' | 'updates'>('general');
 
-  /** Look for changes made outside Kiekbuddy: at start and when a drive appears. */
+  // ---- Photos added or removed outside Kiekbuddy -------------------------------
+  // Looked for at start, when a drive appears, when the user comes back to the
+  // window (from the file manager, perhaps), and every ten minutes. Files that
+  // did not change are not read, so this is quick.
+  const AGAIN_AFTER = 10_000;
+  const EVERY = 10 * 60_000;
+  let lookedAt = $state<number | null>(null);
+  let lookDue = $state(false);
+  // Not while these are open: they work with a list of photos themselves.
+  const mayLook = $derived(
+    ready && !wizardOpen && !viewer && !deletion && !['settings', 'add', 'cleanup'].includes(route),
+  );
+  /** Drives that were looked at since they were connected. */
   const checked = new Set<string>();
-  $effect(() => {
-    if (!backend || !overview || !settings) return;
-    const online = new Map(overview.volumes.filter((v) => v.online).map((v) => [v.volume.id, v.volume]));
+
+  function ownDrives() {
+    const online = new Map((overview?.volumes ?? []).filter((v) => v.online).map((v) => [v.volume.id, v.volume]));
     for (const id of checked) if (!online.has(id)) checked.delete(id);
-    const busy = indexing.running;
-    const targets = settings.index_volumes
-      .filter((id) => online.has(id) && !checked.has(id))
+    return (settings?.index_volumes ?? [])
+      .filter((id) => online.has(id))
       .map((id) => ({ id, name: volumeDisplayName(online.get(id)!, t('common.driveFallback')), scope: '' }));
-    if (targets.length === 0 || wizardOpen) return;
-    if (route === 'settings' || route === 'add') {
-      // These screens count the drives itself when they are saved.
-      for (const x of targets) checked.add(x.id);
-      return;
-    }
-    if (busy) {
-      // Being counted right now (from Settings): no need to do it twice.
+  }
+
+  $effect(() => {
+    const drives = ownDrives();
+    if (indexing.running) {
       for (const x of indexing.items) checked.add(x.id);
       return;
     }
-    for (const x of targets) checked.add(x.id);
-    untrack(() => void checkForChanges(targets));
+    if (!mayLook) return;
+    const targets = lookDue ? drives : drives.filter((x) => !checked.has(x.id));
+    lookDue = false;
+    if (targets.length > 0) untrack(() => void lookForChanges(targets));
   });
 
-  async function checkForChanges(targets: { id: string; name: string; scope: string }[]) {
-    if (!backend) return;
-    const before = overview?.total_photos;
-    const summary = await startIndexing(backend, targets, refreshAll);
-    if (summary.changed || overview?.total_photos !== before) dataVersion++;
-    if (!summary.failed) dismissIndexing();
+  function lookAgain() {
+    if (document.visibilityState === 'hidden' || indexing.running) return;
+    if (lookedAt == null || Date.now() - lookedAt >= AGAIN_AFTER) lookDue = true;
   }
+
+  onMount(() => {
+    const timer = setInterval(() => {
+      if (document.hasFocus()) lookAgain();
+    }, EVERY);
+    window.addEventListener('focus', lookAgain);
+    document.addEventListener('visibilitychange', lookAgain);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', lookAgain);
+      document.removeEventListener('visibilitychange', lookAgain);
+    };
+  });
+
+  async function lookForChanges(targets: { id: string; name: string; scope: string }[]) {
+    if (!backend || indexing.running) return;
+    for (const x of targets) checked.add(x.id);
+    const summary = await startIndexing(backend, targets, undefined, true);
+    lookedAt = Date.now();
+    for (const { name, added, gone } of summary.news ?? []) {
+      const parts = [
+        added > 0 ? t('app.newPhotos', { name, count: photoCount(added) }) : '',
+        gone > 0 ? t('app.gonePhotos', { name, count: photoCount(gone) }) : '',
+      ];
+      toast(parts.filter(Boolean).join(' '), 'info', 8000);
+    }
+    if (summary.failed) {
+      // Pulled out while looking is not a problem to report.
+      const online = await backend.refresh_volumes().catch(() => []);
+      const failed = indexing.items.filter((x) => x.status === 'failed');
+      if (failed.every((x) => !online.some((v) => v.online && v.volume.id === x.id))) dismissIndexing();
+      else indexing.quiet = false;
+    } else dismissIndexing();
+    if (summary.changed) await refreshAll().catch(() => {});
+  }
+
+  // Photos show up while a drive is still being counted, not only at the end.
+  $effect(() => {
+    if (!indexing.running) return;
+    let shown = 0;
+    const timer = setInterval(() => {
+      const seen = indexing.items.reduce((n, x) => n + x.seen + x.count, 0);
+      if (route !== 'home' || viewer || wizardOpen || indexing.quiet || seen === shown) return;
+      shown = seen;
+      void refreshAll().catch(() => {});
+      dataVersion++;
+    }, 4000);
+    return () => {
+      clearInterval(timer);
+      if (indexing.summary?.changed || shown > 0) untrack(() => dataVersion++);
+      void untrack(() => backend)?.prepare_thumbs().catch(() => {});
+    };
+  });
 
   async function addPhotos() {
     // With a PIN, choosing locations stays behind it.
@@ -255,7 +309,11 @@
     go('settings');
   }
 
+  /** Set when My photos was opened from a drive. */
+  let homeVolume = $state<string | null>(null);
+
   function go(r: Route) {
+    homeVolume = null;
     if (r !== 'settings') settingsStart = 'general';
     route = r;
     window.scrollTo({ top: 0 });
@@ -292,6 +350,7 @@
       // Everything that was already connected is known now: don't auto-open for it.
       knownCards = photoSources(overview?.volumes ?? []);
       firstPoll = false;
+      void backend?.prepare_thumbs().catch(() => {});
       if (viewJobId) await viewSaved(viewJobId);
     } catch (e) {
       toast(errorMessage(e), 'err');
@@ -426,7 +485,7 @@
       </div>
     {/if}
 
-    {#if route !== 'settings' && route !== 'add' && indexing.items.length > 0 && !indexing.dismissed}
+    {#if route !== 'settings' && route !== 'add' && indexing.items.length > 0 && !indexing.dismissed && !indexing.quiet}
       <div class="update-strip indexing-strip" role="status" aria-live="polite">
         {#if indexing.running}<span class="spinner" style="width: 20px; height: 20px"></span>{/if}
         <span class="grow">
@@ -448,19 +507,22 @@
 
     <main class="main">
       {#if route === 'home'}
+        {#key homeVolume}
         <Library
           {backend}
           {overview}
           {dataVersion}
+          startVolume={homeVolume}
           onOpenViewer={openViewer}
           onOpenWizard={openWizard}
           onAddPhotos={addPhotos}
           onDeletePhotos={(volumeId) => openCleanup(volumeId, 'unwanted')}
         />
+        {/key}
       {:else if route === 'add' && backend}
         <AddPhotos {backend} volumes={overview?.volumes ?? []} {onChanged} onBack={() => go('home')} onDone={() => { dataVersion++; go('home'); }} />
       {:else if route === 'drives'}
-        <Drives {backend} {overview} {settings} onRefresh={onChanged} onOpenWizard={openWizard} onOpenCleanup={openCleanup} />
+        <Drives {backend} {overview} {settings} {lookedAt} onViewPhotos={(id) => { go('home'); homeVolume = id; }} onLook={() => lookForChanges(ownDrives())} onRefresh={onChanged} onOpenWizard={openWizard} onOpenCleanup={openCleanup} />
       {:else if route === 'cleanup' && backend}
         <Cleanup {backend} onDelete={askDelete} volumes={overview?.volumes ?? []} initialVolumeId={cleanupVolumeId} initialAction={cleanupAction} onBack={() => go(cleanupFrom)} onHome={() => go('start')} />
       {:else if route === 'help'}

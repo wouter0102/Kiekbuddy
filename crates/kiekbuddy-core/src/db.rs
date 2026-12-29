@@ -144,9 +144,21 @@ CREATE TABLE IF NOT EXISTS questions(
 );
 "#;
 
+/// What is needed to make a photo's thumbnail.
+#[derive(Debug, Clone)]
+pub struct ThumbSource {
+    pub id: i64,
+    pub volume_id: String,
+    pub rel_path: String,
+    pub size_bytes: u64,
+    pub mtime_ns: i64,
+}
+
 /// Minimal photo row used by the indexer to skip unchanged files quickly.
 #[derive(Debug, Clone)]
 pub struct ExistingPhoto {
+    pub missing: bool,
+    pub rel_path: String,
     pub id: i64,
     pub size_bytes: u64,
     pub mtime_ns: i64,
@@ -559,6 +571,7 @@ impl Store {
                 content_hash = CASE WHEN size_bytes = excluded.size_bytes
                     AND mtime_ns = excluded.mtime_ns THEN content_hash END,
                 missing = 0,
+                thumb_state = 'none',
                 last_seen_at = excluded.last_seen_at
              RETURNING id",
         )?;
@@ -597,7 +610,8 @@ impl Store {
     /// Minimal per-photo data needed to skip unchanged files on a rescan.
     pub fn photos_by_volume(&self, volume_id: &str) -> CoreResult<HashMap<String, ExistingPhoto>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, rel_path_key, size_bytes, mtime_ns, taken_local, gps_lat, gps_lon
+            "SELECT id, rel_path_key, size_bytes, mtime_ns, taken_local, gps_lat, gps_lon,
+                    missing, rel_path
              FROM photos WHERE volume_id = ?1",
         )?;
         let rows = stmt.query_map(params![volume_id], |r| {
@@ -610,6 +624,8 @@ impl Store {
                     taken_local: r.get(4)?,
                     gps_lat: r.get(5)?,
                     gps_lon: r.get(6)?,
+                    missing: r.get::<_, i64>(7)? != 0,
+                    rel_path: r.get(8)?,
                 },
             ))
         })?;
@@ -621,54 +637,46 @@ impl Store {
         Ok(out)
     }
 
-    /// Mark photos of `volume_id` not touched during the scan that started at
-    /// `scan_started_at` as missing. Only call this for a volume that was
-    /// fully and successfully scanned (never for a disconnected drive).
-    pub fn mark_missing_before(&self, volume_id: &str, scan_started_at: &str) -> CoreResult<usize> {
-        let n = self.conn.execute(
-            "UPDATE photos SET missing = 1 WHERE volume_id = ?1 AND last_seen_at < ?2 AND missing = 0",
-            params![volume_id, scan_started_at],
+    /// Mark photos as no longer on their drive (their rows are kept).
+    pub fn mark_missing(&self, ids: &[i64]) -> CoreResult<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
         )?;
+        let mut n = 0;
+        {
+            let mut stmt =
+                tx.prepare_cached("UPDATE photos SET missing = 1 WHERE id = ?1 AND missing = 0")?;
+            for id in ids {
+                n += stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
         Ok(n)
     }
 
-    /// Like [`mark_missing_before`], but limited to photos below `roots`
-    /// (relative folder paths on the volume). An empty `roots` means the whole volume.
-    pub fn mark_missing_before_in_roots(
-        &self,
-        volume_id: &str,
-        scan_started_at: &str,
-        roots: &[String],
-    ) -> CoreResult<usize> {
-        let keys: Vec<String> = roots
-            .iter()
-            .map(|r| crate::pathing::rel_path_key(r))
-            .filter(|r| !r.is_empty())
-            .collect();
-        if keys.is_empty() {
-            return self.mark_missing_before(volume_id, scan_started_at);
-        }
-        let mut sql = String::from(
-            "UPDATE photos SET missing = 1 WHERE volume_id = ?1 AND last_seen_at < ?2 AND missing = 0 AND (",
-        );
-        let mut args: Vec<Value> = vec![
-            Value::Text(volume_id.to_string()),
-            Value::Text(scan_started_at.to_string()),
-        ];
-        for (i, key) in keys.iter().enumerate() {
-            if i > 0 {
-                sql.push_str(" OR ");
-            }
-            sql.push_str("rel_path_key LIKE ? ESCAPE '\\'");
-            let escaped = key
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            args.push(Value::Text(format!("{escaped}/%")));
-        }
-        sql.push(')');
-        let n = self.conn.execute(&sql, params_from_iter(args.iter()))?;
-        Ok(n)
+    /// Photos on the given drives that can have a thumbnail, newest first.
+    pub fn photos_for_thumbs(&self, volume_ids: &[String]) -> CoreResult<Vec<ThumbSource>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, volume_id, rel_path, size_bytes, mtime_ns FROM photos
+             WHERE missing = 0 AND thumb_state <> 'failed'
+               AND volume_id IN (SELECT value FROM json_each(?1))
+             ORDER BY taken_local DESC, id DESC",
+        )?;
+        let ids = serde_json::to_string(volume_ids)?;
+        let rows = stmt.query_map(params![ids], |r| {
+            Ok(ThumbSource {
+                id: r.get(0)?,
+                volume_id: r.get(1)?,
+                rel_path: r.get(2)?,
+                size_bytes: r.get::<_, i64>(3)? as u64,
+                mtime_ns: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn get_photo(&self, id: i64) -> CoreResult<Option<Photo>> {
@@ -1665,9 +1673,8 @@ mod tests {
         let al = s.list_albums().unwrap();
         assert_eq!(al[0].photo_count, 1);
 
-        // mark missing: only photos with last_seen before scan start
-        let n = s.mark_missing_before("v1", "2026-12-21T10:00:02Z").unwrap();
-        assert_eq!(n, 1);
+        assert_eq!(s.mark_missing(&[id1]).unwrap(), 1);
+        assert_eq!(s.mark_missing(&[id1]).unwrap(), 0);
         // Missing photos are kept as rows but never listed or counted.
         assert_eq!(s.count_photos().unwrap(), 1);
         assert_eq!(s.list_photos(&PhotoFilter::default()).unwrap().len(), 1);

@@ -1,3 +1,4 @@
+import type { ConnectedVolume, Settings } from './types';
 // Formatting helpers shared by the UI. Dates, numbers and coordinates follow
 // the current UI language (see i18n.svelte.ts).
 
@@ -81,6 +82,7 @@ export function formatBytes(bytes: number): string {
 export function formatGB(bytes: number): string {
   const gb = bytes / 1024 ** 3;
   const sep = decimalSeparator();
+  if (gb >= 1000) return `${(gb / 1024).toFixed(1).replace('.', sep).replace(`${sep}0`, '')} TB`;
   const s = gb >= 100 ? Math.round(gb).toString() : gb.toFixed(1).replace('.', sep).replace(`${sep}0`, '');
   return `${s} GB`;
 }
@@ -194,4 +196,15 @@ export function volumeDisplayName(
 export function volumeLabel(v: { label?: string | null }): string {
   const t = (v.label ?? '').trim();
   return t === '.' || t === '..' ? '' : t;
+}
+
+/** Bigger than any memory card or stick: a drive photos are kept on. */
+const CARD_MAX = 256e9;
+
+/** Something photos come from: a card, or a small drive that is not one of the user's own. */
+export function isPhotoSource(v: ConnectedVolume, settings: Settings | null): boolean {
+  if (!v.online) return false;
+  if (v.looks_like_card) return true;
+  const own = v.volume.id === settings?.destination_volume_id || !!settings?.index_volumes.includes(v.volume.id);
+  return v.volume.is_removable && !own && v.volume.capacity_bytes > 0 && v.volume.capacity_bytes <= CARD_MAX;
 }

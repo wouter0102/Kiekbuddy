@@ -1,7 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { onMount } from 'svelte';
-  import { getCardThumb } from '../state/images';
+  import { watchThumb } from '../state/images';
   import type { Backend } from '../types';
   import { t } from '../i18n.svelte';
 
@@ -16,43 +15,11 @@
   let src = $state<string | null>(null);
   let failed = $state(false);
   let host: HTMLDivElement;
-  let visible = $state(false);
-
-  onMount(() => {
-    if (!('IntersectionObserver' in window)) {
-      visible = true;
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          visible = true;
-          io.disconnect();
-        }
-      },
-      { rootMargin: '400px 0px' },
-    );
-    io.observe(host);
-    return () => io.disconnect();
-  });
 
   $effect(() => {
-    if (!visible) return;
-    let cancelled = false;
-    const vol = volumeId;
-    const rel = relPath;
     src = null;
     failed = false;
-    getCardThumb(backend, vol, rel)
-      .then((url) => {
-        if (!cancelled) src = url;
-      })
-      .catch(() => {
-        if (!cancelled) failed = true;
-      });
-    return () => {
-      cancelled = true;
-    };
+    return watchThumb(host, backend, { volumeId, relPath }, (url) => (src = url), () => (failed = true));
   });
 </script>
 

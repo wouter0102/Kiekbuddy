@@ -2,28 +2,48 @@
   import type { Backend, ConnectedVolume, Drive, LibraryOverview, Settings } from '../types';
   import { formatGB, volumeDisplayName, volumeLabel, folderExample } from '../format';
   import { toast, errorMessage } from '../state/toasts.svelte';
-  import { t } from '../i18n.svelte';
+  import { t, localeTag } from '../i18n.svelte';
   import Icon from './Icon.svelte';
 
   let {
     backend,
     overview,
     settings,
+    lookedAt = null,
+    onLook,
     onRefresh,
     onOpenWizard,
+    onViewPhotos,
     onOpenCleanup = undefined,
   }: {
     backend: Backend;
     overview: LibraryOverview | null;
     settings: Settings | null;
+    /** When was last looked for photos added outside Kiekbuddy. */
+    lookedAt?: number | null;
+    onLook: () => Promise<void> | void;
     onRefresh: () => Promise<void> | void;
     onOpenWizard: (volumeId: string) => void;
+    /** Show the photos on this drive. */
+    onViewPhotos: (volumeId: string) => void;
     onOpenCleanup?: (volumeId: string) => void;
   } = $props();
 
   let busy = $state<string | null>(null);
   let refreshing = $state(false);
   let destVol = $derived(overview?.volumes.find((v) => v.volume.id === settings?.destination_volume_id) ?? null);
+
+  const time = $derived(
+    lookedAt == null ? '' : new Date(lookedAt).toLocaleTimeString(localeTag(), { hour: '2-digit', minute: '2-digit' }),
+  );
+  /** Where on this drive Kiekbuddy looks for photos. */
+  function watched(vol: ConnectedVolume): string {
+    if (vol.looks_like_card) return '';
+    if (!settings?.index_volumes.includes(vol.volume.id)) return t('drives.watchNot');
+    const folders = settings.index_roots_by_volume[vol.volume.id] ?? [];
+    if (folders.length === 0) return t('drives.watchWhole');
+    return t('drives.watchFolders', { folders: folders.map((f) => f.split('/').join(' › ')).join(', ') });
+  }
 
   function driveFor(vol: ConnectedVolume): Drive | undefined {
     return overview?.drives.find((d) => d.volume_id === vol.volume.id);
@@ -34,6 +54,7 @@
     try {
       await backend.refresh_volumes();
       await onRefresh();
+      await onLook();
       toast(t('drives.refreshed'), 'info', 2500);
     } catch (e) {
       toast(errorMessage(e), 'err');
@@ -71,6 +92,8 @@
   </button>
 </div>
 
+<p class="muted" style="margin-top: 0">{[t('drives.keepsUp'), time && t('drives.lookedAt', { time })].filter(Boolean).join(' ')}</p>
+
 {#if overview}
   <section class="stack" aria-label={t('drives.listAria')}>
     {#each overview.volumes as cv (cv.volume.id)}
@@ -83,9 +106,9 @@
         <div>
           <div class="strong" style="font-size: 19px">{name}</div>
           <div class="small muted">
-            {#if lbl}{lbl} · {/if}{#if cv.volume.last_letter}{t('drives.letter', { letter: cv.volume.last_letter })}{/if}{#if cv.volume.fs} · {cv.volume.fs}{/if}
-            {#if d?.physical_label} · {t('drives.sticker', { label: d.physical_label })}{/if}
+            {[lbl, cv.volume.last_letter ? t('drives.letter', { letter: cv.volume.last_letter }) : '', d?.physical_label ? t('drives.sticker', { label: d.physical_label }) : ''].filter(Boolean).join(' · ')}
           </div>
+          {#if watched(cv)}<div class="small muted">{watched(cv)}</div>{/if}
         </div>
         <div class="hide-sm">
           {#if cv.volume.capacity_bytes > 0}
@@ -109,8 +132,11 @@
           {#if cv.online && cv.looks_like_card}
             <button class="btn btn-primary btn-sm" onclick={() => onOpenWizard(cv.volume.id)}>{t('drives.getFromCard')}</button>
           {/if}
+          {#if !cv.looks_like_card && settings?.index_volumes.includes(cv.volume.id)}
+            <button class="btn btn-primary btn-sm" onclick={() => onViewPhotos(cv.volume.id)}>{t('drives.viewPhotos')}</button>
+          {/if}
           {#if cv.online && onOpenCleanup}
-            <button class="btn btn-primary btn-sm" onclick={() => onOpenCleanup?.(cv.volume.id)}>{t('drives.freeUpSpace')}</button>
+            <button class="btn btn-secondary btn-sm" onclick={() => onOpenCleanup?.(cv.volume.id)}>{t('drives.freeUpSpace')}</button>
           {/if}
           {#if cv.online && cv.volume.is_removable}
             <button class="btn btn-secondary btn-sm" disabled={busy === cv.volume.id} onclick={() => eject(cv)}>

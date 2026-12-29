@@ -3,6 +3,7 @@
 // base64-encode images for the webview.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use base64::Engine;
@@ -14,8 +15,8 @@ use kiekbuddy_core::model::*;
 use kiekbuddy_core::planner::{DriveCapacity, PlanProposal, YearSize};
 use kiekbuddy_core::service::{
     CardCount, CardScan, CleanupCheck, CleanupPhoto, CleanupReport, DeleteOverview, DeleteReport,
-    DuplicateGroup, FolderDrive, FolderListing, ImagePlan, IngestPlan, JobProgress, JobView,
-    LibraryOverview, UnfinishedJob, THUMB_SIZE,
+    DuplicateGroup, FolderDrive, FolderListing, ImagePlan, ImageSource, IngestPlan, JobProgress,
+    JobView, LibraryOverview, UnfinishedJob, THUMB_SIZE,
 };
 use kiekbuddy_core::{AppService, CoreError, CoreResult};
 use serde::Deserialize;
@@ -27,7 +28,56 @@ struct ServiceState {
 }
 
 /// Background counting pauses while this is set (the save window is open).
-static HOLD_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOLD_SCAN: AtomicBool = AtomicBool::new(false);
+/// Work on many files that is going on now (counting, comparing, saving).
+static HEAVY_WORK: AtomicUsize = AtomicUsize::new(0);
+/// The drive being counted.
+static SCANNING: Mutex<Option<String>> = Mutex::new(None);
+/// Thumbnails are being prepared / asked for again meanwhile / should stop.
+static PREPARING: AtomicBool = AtomicBool::new(false);
+static PREPARE_AGAIN: AtomicBool = AtomicBool::new(false);
+static PREPARE_STOP: AtomicBool = AtomicBool::new(false);
+
+struct Scanning;
+
+impl Scanning {
+    fn start(volume_id: &str) -> Self {
+        *SCANNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(volume_id.to_string());
+        Scanning
+    }
+}
+
+impl Drop for Scanning {
+    fn drop(&mut self) {
+        *SCANNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+struct HeavyWork;
+
+impl HeavyWork {
+    fn start() -> Self {
+        HEAVY_WORK.fetch_add(1, Ordering::SeqCst);
+        HeavyWork
+    }
+}
+
+impl Drop for HeavyWork {
+    fn drop(&mut self) {
+        HEAVY_WORK.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Somebody is waiting for a picture right now.
+fn pictures_wanted() -> bool {
+    [thumb_decode_limiter(), preview_decode_limiter()]
+        .iter()
+        .any(|l| *l.active.lock().unwrap_or_else(|e| e.into_inner()) > 0)
+}
+
+fn pause(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
 
 /// Simple bounded-concurrency gate for image decoding. A fast scroll can make
 /// the webview ask for dozens of thumbnails at once; without a cap they spawn
@@ -120,6 +170,7 @@ where
             let store = Store::open(&guard.db_path).map_err(WireError::from)?;
             guard.svc.worker(store)
         };
+        let _busy = HeavyWork::start();
         f(&mut worker).map_err(WireError::from)
     })
     .await
@@ -142,7 +193,24 @@ async fn app_overview(state: State<'_, Shared>) -> Result<LibraryOverview, WireE
 
 #[tauri::command(rename_all = "snake_case")]
 async fn refresh_volumes(state: State<'_, Shared>) -> Result<Vec<ConnectedVolume>, WireError> {
-    run_blocking(&state, |s| s.refresh_volumes()).await
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || look_at_drives(&shared))
+        .await
+        .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+}
+
+/// Which drives are connected. A drive that is asleep or busy can take seconds
+/// to answer, so nothing else waits for it.
+fn look_at_drives(shared: &Shared) -> Result<Vec<ConnectedVolume>, WireError> {
+    let locked = || {
+        shared
+            .lock()
+            .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))
+    };
+    let (lister, ejects) = locked()?.svc.volume_lister();
+    let mounted = lister.list().map_err(WireError::from)?;
+    let found = locked()?.svc.apply_volumes(mounted, ejects);
+    found.map_err(WireError::from)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -244,6 +312,8 @@ async fn scan_volume(
     };
     let event_volume = volume_id.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<ScanStats, WireError> {
+        let _busy = HeavyWork::start();
+        let _scanning = Scanning::start(&volume_id);
         let mut store = Store::open(&db_path).map_err(WireError::from)?;
         let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
         AppService::scan_volume_detached(
@@ -253,8 +323,15 @@ async fn scan_volume(
             &roots,
             &mut |seen, _path| {
                 // Saving photos comes first: both use the same drive.
-                while HOLD_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                while HOLD_SCAN.load(Ordering::Relaxed) {
+                    pause(200);
+                }
+                // So do pictures somebody is looking at, but not for ever.
+                for _ in 0..25 {
+                    if !pictures_wanted() {
+                        break;
+                    }
+                    pause(20);
                 }
                 // At most ~4 UI updates per second; the count is still logged
                 // and the final result is returned by the command.
@@ -334,24 +411,106 @@ async fn resolve_image_plan(plan: ImagePlan) -> Result<ImageResult, WireError> {
     .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
-fn plan_on_pool<F>(
-    state: &State<'_, Shared>,
-    f: F,
-) -> impl std::future::Future<Output = Result<ImagePlan, WireError>>
+/// Look an image up under the service lock, then do the rest without it: a busy
+/// drive must not hold up everything else.
+async fn with_source<T, F, G>(state: &State<'_, Shared>, find: F, then: G) -> Result<T, WireError>
 where
-    F: FnOnce(&AppService) -> CoreResult<ImagePlan> + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce(&AppService) -> CoreResult<ImageSource> + Send + 'static,
+    G: FnOnce(ImageSource) -> CoreResult<T> + Send + 'static,
 {
     let shared = state.inner().clone();
-    async move {
-        tauri::async_runtime::spawn_blocking(move || -> Result<ImagePlan, WireError> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<T, WireError> {
+        let source = {
             let guard = shared
                 .lock()
                 .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
-            f(&guard.svc).map_err(WireError::from)
-        })
-        .await
-        .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+            find(&guard.svc).map_err(WireError::from)?
+        };
+        then(source).map_err(WireError::from)
+    })
+    .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
+}
+
+#[derive(serde::Serialize)]
+struct QuickImage {
+    data_url: String,
+    /// This already is the real thumbnail.
+    ready: bool,
+}
+
+/// A first picture for a tile: a library photo (`photo_id`) or one on a card.
+/// `None` when there is nothing quicker than the thumbnail itself.
+#[tauri::command(rename_all = "snake_case")]
+async fn quick_thumb(
+    state: State<'_, Shared>,
+    photo_id: Option<i64>,
+    volume_id: Option<String>,
+    rel_path: Option<String>,
+) -> Result<Option<QuickImage>, WireError> {
+    let found = with_source(
+        &state,
+        move |s| match photo_id {
+            Some(id) => s.photo_source(id),
+            None => s.card_source(
+                &volume_id.unwrap_or_default(),
+                &rel_path.unwrap_or_default(),
+            ),
+        },
+        |source| source.quick(),
+    )
+    .await?;
+    Ok(found.map(|q| QuickImage {
+        data_url: data_url(q.jpeg, "image/jpeg"),
+        ready: q.ready,
+    }))
+}
+
+/// Make missing thumbnails while nothing else is going on. Returns at once
+/// when that is already happening; it then looks once more at the end.
+#[tauri::command(rename_all = "snake_case")]
+async fn prepare_thumbs(state: State<'_, Shared>) -> Result<(), WireError> {
+    PREPARE_AGAIN.store(true, Ordering::SeqCst);
+    if PREPARING.swap(true, Ordering::SeqCst) {
+        return Ok(());
     }
+    PREPARE_STOP.store(false, Ordering::SeqCst);
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                PREPARING.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done;
+        while PREPARE_AGAIN.swap(false, Ordering::SeqCst) {
+            let worker = {
+                let guard = shared.lock().map_err(|_| {
+                    WireError::from(CoreError::Other("internal lock poisoned".into()))
+                })?;
+                let store = Store::open(&guard.db_path).map_err(WireError::from)?;
+                guard.svc.worker(store)
+            };
+            worker
+                .prepare_thumbs(&mut || {
+                    pause(10);
+                    while !PREPARE_STOP.load(Ordering::SeqCst)
+                        && (HOLD_SCAN.load(Ordering::Relaxed)
+                            || HEAVY_WORK.load(Ordering::SeqCst) > 0
+                            || pictures_wanted())
+                    {
+                        pause(200);
+                    }
+                    !PREPARE_STOP.load(Ordering::SeqCst)
+                })
+                .map_err(WireError::from)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| WireError::from(CoreError::Other(format!("background task failed: {e}"))))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -360,7 +519,12 @@ async fn photo_image(
     photo_id: i64,
     tier: String,
 ) -> Result<String, WireError> {
-    let plan = plan_on_pool(&state, move |s| s.plan_image(photo_id, &tier)).await?;
+    let plan = with_source(
+        &state,
+        move |s| s.photo_source(photo_id),
+        move |source| source.plan(&tier),
+    )
+    .await?;
     let resolved = resolve_image_plan(plan).await?;
     if let Some((id, thumb_state, wrote)) = resolved.state {
         let shared = state.inner().clone();
@@ -381,9 +545,11 @@ async fn card_thumb(
     volume_id: String,
     rel_path: String,
 ) -> Result<String, WireError> {
-    let plan = plan_on_pool(&state, move |s| {
-        s.plan_card_thumb(&volume_id, &rel_path, kiekbuddy_core::service::THUMB_SIZE)
-    })
+    let plan = with_source(
+        &state,
+        move |s| s.card_source(&volume_id, &rel_path),
+        |source| source.plan("thumb"),
+    )
     .await?;
     Ok(resolve_image_plan(plan).await?.data_url)
 }
@@ -537,7 +703,7 @@ async fn card_count(state: State<'_, Shared>, volume_id: String) -> Result<CardC
 
 #[tauri::command(rename_all = "snake_case")]
 fn hold_scan(on: bool) {
-    HOLD_SCAN.store(on, std::sync::atomic::Ordering::Relaxed);
+    HOLD_SCAN.store(on, Ordering::Relaxed);
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -590,15 +756,16 @@ async fn start_ingest(
 #[tauri::command(rename_all = "snake_case")]
 async fn run_job(state: State<'_, Shared>, job_id: String) -> Result<RunOutcome, WireError> {
     let shared = state.inner().clone();
-    let (db_path, roots) = {
-        let mut guard = shared
-            .lock()
-            .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
-        // Copy only to drives that are connected right now.
-        guard.svc.refresh_volumes().map_err(WireError::from)?;
-        (guard.db_path.clone(), guard.svc.volume_roots())
-    };
     tauri::async_runtime::spawn_blocking(move || -> Result<RunOutcome, WireError> {
+        // Copy only to drives that are connected right now.
+        look_at_drives(&shared)?;
+        let (db_path, roots) = {
+            let guard = shared
+                .lock()
+                .map_err(|_| WireError::from(CoreError::Other("internal lock poisoned".into())))?;
+            (guard.db_path.clone(), guard.svc.volume_roots())
+        };
+        let _busy = HeavyWork::start();
         let store = Store::open(&db_path).map_err(WireError::from)?;
         let out = AppService::run_job_detached(&store, &job_id, &roots).map_err(WireError::from)?;
         if let Ok(mut guard) = shared.lock() {
@@ -657,6 +824,19 @@ async fn recent_jobs(state: State<'_, Shared>, limit: Option<i64>) -> Result<Vec
 
 #[tauri::command(rename_all = "snake_case")]
 async fn eject_volume(state: State<'_, Shared>, volume_id: String) -> Result<(), WireError> {
+    // Windows refuses to eject a drive that is being read.
+    let ejecting = volume_id.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        PREPARE_STOP.store(true, Ordering::SeqCst);
+        for _ in 0..50 {
+            let scanning = SCANNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if !PREPARING.load(Ordering::SeqCst) && scanning.as_deref() != Some(&ejecting) {
+                break;
+            }
+            pause(100);
+        }
+    })
+    .await;
     run_blocking(&state, move |s| s.eject_volume(&volume_id)).await
 }
 
@@ -1240,6 +1420,8 @@ fn main() {
             photo_image,
             card_photo,
             card_thumb,
+            quick_thumb,
+            prepare_thumbs,
             card_scan,
             card_count,
             hold_scan,

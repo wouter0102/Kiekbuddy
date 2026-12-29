@@ -395,6 +395,7 @@ export interface EventItem {
 
 export interface ScanStats {
   photos_seen: number;
+  photos_new: number;
   photos_inserted_or_updated: number;
   photos_unchanged: number;
   missing_marked: number;
@@ -481,6 +482,10 @@ export interface Backend {
   photo_image(photo_id: number, tier: 'thumb' | 'preview' | 'original'): Promise<string>;
   card_photo(volume_id: string, rel_path: string): Promise<string>;
   card_thumb(volume_id: string, rel_path: string): Promise<string>;
+  /** A first picture for a tile; `ready` when it is the thumbnail itself. */
+  quick_thumb(src: { photoId: number } | { volumeId: string; relPath: string }): Promise<{ data_url: string; ready: boolean } | null>;
+  /** Make missing thumbnails in the background. Resolves when done. */
+  prepare_thumbs(): Promise<void>;
   ask_question(text: string, context?: string | null): Promise<Question>;
   questions(include_resolved?: boolean): Promise<Question[]>;
   resolve_question(id: number, answer?: string | null): Promise<void>;

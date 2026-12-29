@@ -864,7 +864,7 @@ fn card_thumbnails_are_downscaled_and_cached() {
         .card_thumbnail_bytes("fake:card", "DCIM/100CANON/IMG_2024_A.JPG", 320)
         .unwrap();
     assert_eq!(first, second);
-    let cache_root = env.svc.cache_dir.join("card_thumbs");
+    let cache_root = env.svc.cache_dir.join("card_upright");
     assert!(walkdir::WalkDir::new(&cache_root)
         .into_iter()
         .filter_map(|e| e.ok())
@@ -1808,4 +1808,112 @@ fn photos_can_go_into_a_folder_that_is_already_there() {
     assert_eq!(plan.folders.len(), 1);
     assert_eq!(plan.folders[0].path, "Mijn map/Zomer");
     assert!(plan.folders[0].exists);
+}
+
+#[test]
+fn changes_made_outside_kiekbuddy_are_noticed() {
+    let mut env = build_env();
+    let folder = env.drive_a.join("Foto's/2024/2024-06");
+    assert_eq!(env.svc.scan_volume("fake:A").unwrap().photos_new, 1);
+    let still = env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!((still.photos_new, still.missing_marked), (0, 0));
+
+    // Copied, renamed and deleted with the file manager.
+    let photo = folder.join("IMG_2024_DUP.JPG");
+    fs::copy(&photo, folder.join("nieuw.JPG")).unwrap();
+    let after = env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!((after.photos_new, after.missing_marked), (1, 0));
+    fs::rename(&photo, folder.join("andere naam.JPG")).unwrap();
+    let after = env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!((after.photos_new, after.missing_marked), (1, 1));
+    fs::rename(folder.join("andere naam.JPG"), &photo).unwrap();
+    let after = env.svc.scan_volume("fake:A").unwrap();
+    assert_eq!((after.photos_new, after.missing_marked), (1, 1));
+    assert_eq!(env.svc.store.count_photos().unwrap(), 2);
+
+    // An empty mount point is not "everything was deleted".
+    let aside = env.drive_a.with_extension("aside");
+    fs::rename(&env.drive_a, &aside).unwrap();
+    fs::create_dir(&env.drive_a).unwrap();
+    assert!(env.svc.scan_volume("fake:A").is_err());
+    assert_eq!(env.svc.store.count_photos().unwrap(), 2);
+}
+
+#[test]
+fn a_folder_photos_were_saved_in_is_kept_up_to_date() {
+    let mut env = build_env();
+    let save = |env: &mut Env, folder: Option<&str>| {
+        let job = env
+            .svc
+            .start_ingest_to_folder("fake:card", None, None, Some("fake:B"), folder, &[])
+            .unwrap();
+        assert!(env.svc.run_job(&job.id).unwrap().done > 0);
+        job.id
+    };
+    let job = save(&mut env, None);
+    let s = env.svc.settings().unwrap();
+    assert_eq!(s.index_volumes, ["fake:B"]);
+    assert_eq!(s.index_roots_by_volume["fake:B"], ["Foto's"]);
+    assert_eq!(s.destination_volume_id.as_deref(), Some("fake:B"));
+
+    // Someone adds a photo there with the file manager.
+    testutil::write_jpeg(&env.drive_b.join("Foto's/zelf gekopieerd.jpg"), [9, 9, 9]);
+    assert_eq!(env.svc.scan_volume("fake:B").unwrap().photos_new, 1);
+
+    // After undoing everything the folder is gone; that is not an error.
+    fs::remove_file(env.drive_b.join("Foto's/zelf gekopieerd.jpg")).unwrap();
+    env.svc.undo_job(&job).unwrap();
+    let _ = fs::remove_dir_all(env.drive_b.join("Foto's"));
+    fs::create_dir_all(env.drive_b.join("Mijn map/Zomer")).unwrap();
+    env.svc.scan_volume("fake:B").unwrap();
+    assert_eq!(env.svc.store.count_photos().unwrap(), 0);
+
+    // A folder the user picked is added by itself, once.
+    let job = save(&mut env, Some("Mijn map/Zomer"));
+    env.svc.undo_job(&job).unwrap();
+    save(&mut env, Some("Mijn map/Zomer"));
+    let s = env.svc.settings().unwrap();
+    assert_eq!(
+        s.index_roots_by_volume["fake:B"],
+        ["Foto's", "Mijn map/Zomer"]
+    );
+}
+
+#[test]
+fn thumbnails_are_prepared_before_anyone_scrolls() {
+    let mut env = build_env();
+    let mut s = env.svc.settings().unwrap();
+    s.index_volumes = vec!["fake:A".into()];
+    env.svc.save_settings(&s).unwrap();
+    fs::write(env.drive_a.join("kapot.jpg"), b"geen foto").unwrap();
+    env.svc.scan_volume("fake:A").unwrap();
+    let id = env.svc.store.list_photos(&Default::default()).unwrap()[0].id;
+    let quick = env.svc.photo_source(id).unwrap().quick().unwrap();
+    assert!(!quick.is_some_and(|q| q.ready));
+
+    assert_eq!(env.svc.prepare_thumbs(&mut || false).unwrap(), 0);
+    assert_eq!(env.svc.prepare_thumbs(&mut || true).unwrap(), 1);
+    // The unreadable one is not tried again and again.
+    let mut asked = 0;
+    let made = env.svc.prepare_thumbs(&mut || {
+        asked += 1;
+        true
+    });
+    assert_eq!((made.unwrap(), asked), (0, 0));
+    let quick = env.svc.photo_source(id).unwrap().quick().unwrap();
+    assert!(quick.unwrap().ready);
+    // Also without the drive.
+    env.fake.unplug("fake:A");
+    env.svc.refresh_volumes().unwrap();
+    assert!(env.svc.image_bytes(id, "thumb").is_ok());
+}
+
+#[test]
+fn an_old_list_of_drives_does_not_bring_back_an_ejected_card() {
+    let mut env = build_env();
+    let (lister, ejects) = env.svc.volume_lister();
+    let old = lister.list().unwrap();
+    env.svc.eject_volume("fake:card").unwrap();
+    let now = env.svc.apply_volumes(old, ejects).unwrap();
+    assert!(!now.iter().any(|v| v.volume.id == "fake:card" && v.online));
 }

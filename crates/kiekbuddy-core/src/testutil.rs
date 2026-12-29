@@ -268,3 +268,50 @@ pub fn write_real_exif_jpeg(
     }
     std::fs::write(path, real_exif_jpeg_bytes(rgb, w, h, date, gps)).unwrap();
 }
+
+/// What a camera held sideways writes: the picture as the sensor saw it, an
+/// EXIF orientation, and a 4:3 thumbnail with black bars above and below.
+pub fn camera_jpeg(photo: &image::RgbImage, orientation: u16) -> Vec<u8> {
+    let encode = |img: &image::RgbImage| {
+        let mut cur = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img.clone())
+            .write_to(&mut cur, image::ImageFormat::Jpeg)
+            .expect("encode jpeg");
+        cur.into_inner()
+    };
+    let (w, h) = photo.dimensions();
+    let inner = 160 * h / w;
+    let mut small = image::RgbImage::new(160, 120);
+    let fitted = image::imageops::thumbnail(photo, 160, inner);
+    image::imageops::replace(&mut small, &fitted, 0, ((120 - inner) / 2) as i64);
+    let small = encode(&small);
+
+    let mut t: Vec<u8> = b"II*\0\x08\0\0\0".to_vec();
+    let main = [
+        entry_long(0x0112, orientation as u32),
+        entry_long(0x8769, 8 + 2 + 24 + 4),
+    ];
+    push_ifd(&mut t, &main);
+    let exif_end = t.len() as u32 + 2 + 24 + 4;
+    let next = t.len() - 4;
+    t[next..].copy_from_slice(&exif_end.to_le_bytes());
+    push_ifd(&mut t, &[entry_long(0xA002, w), entry_long(0xA003, h)]);
+    let thumb_at = exif_end + 2 + 24 + 4;
+    push_ifd(
+        &mut t,
+        &[
+            entry_long(0x0201, thumb_at),
+            entry_long(0x0202, small.len() as u32),
+        ],
+    );
+    t.extend_from_slice(&small);
+
+    let plain = encode(photo);
+    let mut out = plain[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((t.len() + 8) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&t);
+    out.extend_from_slice(&plain[2..]);
+    out
+}

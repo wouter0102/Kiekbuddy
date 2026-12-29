@@ -1,7 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { onMount } from 'svelte';
-  import { getPhotoImage } from '../state/images';
+  import { getPhotoImage, watchThumb } from '../state/images';
   import type { Backend } from '../types';
   import { t } from '../i18n.svelte';
   import { formatName, isRawExt } from '../format';
@@ -17,36 +16,15 @@
   let src = $state<string | null>(null);
   let failed = $state(false);
   let host: HTMLDivElement;
-  // Only fetch when the tile is near the viewport; a library page can hold
-  // hundreds of tiles and generating every thumbnail up front would make the
-  // whole grid (and the viewer) feel slow.
-  let visible = $state(false);
-
-  onMount(() => {
-    if (!('IntersectionObserver' in window)) {
-      visible = true;
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          visible = true;
-          io.disconnect();
-        }
-      },
-      { rootMargin: '400px 0px' },
-    );
-    io.observe(host);
-    return () => io.disconnect();
-  });
 
   $effect(() => {
-    if (!visible) return;
-    let cancelled = false;
-    const id = photoId;
     src = null;
     failed = false;
-    getPhotoImage(backend, id, tier)
+    if (tier === 'thumb') {
+      return watchThumb(host, backend, { photoId }, (url) => (src = url), () => (failed = true));
+    }
+    let cancelled = false;
+    getPhotoImage(backend, photoId, tier)
       .then((url) => {
         if (!cancelled) src = url;
       })

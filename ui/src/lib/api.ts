@@ -96,6 +96,9 @@ export async function getBackend(): Promise<Backend> {
         call('photo_image', { photo_id, tier }),
       card_photo: (volume_id: string, rel_path: string) => call('card_photo', { volume_id, rel_path }),
       card_thumb: (volume_id: string, rel_path: string) => call('card_thumb', { volume_id, rel_path }),
+      quick_thumb: (src) =>
+        call('quick_thumb', 'photoId' in src ? { photo_id: src.photoId } : { volume_id: src.volumeId, rel_path: src.relPath }),
+      prepare_thumbs: () => call('prepare_thumbs'),
       ask_question: (text: string, context: string | null = null) => call('ask_question', { text, context }),
       questions: (include_resolved = false) => call('questions', { include_resolved }),
       resolve_question: (id: number, answer: string | null = null) => call('resolve_question', { id, answer }),
