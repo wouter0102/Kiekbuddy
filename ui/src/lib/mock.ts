@@ -126,6 +126,13 @@ export function createMockBackend(): Backend {
   const volC = mkVolume('fake:C', 'Seagate 4TB', 'Schijf C', false, { last_letter: 'F' });
   const volCard = mkVolume('fake:card', 'SD-kaart', null, true, { last_letter: 'G', fs: 'FAT32', free_bytes: 14 * GIB, capacity_bytes: 32 * GIB }, true);
   const volumes: ConnectedVolume[] = [volCard, volA, volB, volC];
+  // For trying things out in the browser: `?nl` for Dutch, `?card-later` puts the
+  // card in after 8 seconds. Both together: `?nl&card-later`.
+  const options = new URLSearchParams(location.search);
+  if (options.has('card-later')) {
+    volCard.online = false;
+    setTimeout(() => (volCard.online = true), 8000);
+  }
 
   const albums: Album[] = [
     { id: 1, name: 'Vakantie Frankrijk 2024', origin: 'worker', created_at: nowIso(), photo_count: 0 },
@@ -263,7 +270,7 @@ export function createMockBackend(): Backend {
   let nextPlanId = 2;
   const planEntries = new Map<number, PlanYear[]>();
   const settings: Settings = {
-    worker_name: 'Sam', language: 'en', worker_email: 'beheerder@example.nl', slideshow_seconds: 5,
+    worker_name: 'Sam', language: options.has('nl') ? 'nl' : 'en', worker_email: 'beheerder@example.nl', slideshow_seconds: 5,
     slideshow_loop: true, viewer_filmstrip: false, autostart: true, index_roots: [], inbox_name: "New photos",
     index_volumes: ['fake:A', 'fake:B'], index_roots_by_volume: {}, destination_volume_id: 'fake:B',
     ingest_volume_id: null,
